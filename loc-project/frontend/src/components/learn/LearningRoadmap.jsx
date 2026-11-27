@@ -613,31 +613,8 @@ export default function LearningRoadmap({ onAsk, T, userName = "Phát Nguyễn T
         </div>
       </div>
 
-      {/* ── BẮT ĐẦU TỪ DÒNG MÀU SẮC CHỦ ĐẠO & CHỦ ĐỀ HỌC TẬP ── */}
+      {/* ── 3 THẺ CHỦ ĐỀ HỌC TẬP (3D INTERACTIVE CARDS) ── */}
       <div style={{ marginBottom: 16 }}>
-        <div
-          style={{
-            fontSize: 11.5,
-            fontWeight: 800,
-            color: "#475569",
-            textTransform: "uppercase",
-            letterSpacing: "0.06em",
-            marginBottom: 10,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <Sparkles size={14} color={currentModule.color} />
-            <span>MÀU SẮC CHỦ ĐẠO & CHỦ ĐỀ HỌC TẬP</span>
-          </div>
-
-          <span style={{ fontSize: 11, fontWeight: 700, color: currentModule.color }}>
-            {completedCountInModule}/{currentModule.nodes.length} Bài ({modulePercent}%)
-          </span>
-        </div>
-
         {/* 3 Thẻ chủ đề hiện đại (3D interactive cards) */}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
           {ROADMAP_MODULES.map((m) => {
