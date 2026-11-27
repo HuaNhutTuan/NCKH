@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import {
   GraduationCap, Sparkles, CheckCircle2, XCircle,
   HelpCircle, Target, Zap, Puzzle, ChevronRight,
@@ -407,7 +407,7 @@ const ROADMAP_MODULES = [
     border: "#FDA4AF",
     accent: "#E11D48",
     desc: "4 hình thức tín dụng: Ngân hàng, Thương mại, Tiêu dùng và Tín dụng Nhà nước (SGK KT&PL 10)",
-    totalSteps: 3,
+    totalSteps: 4,
     nodes: [
       {
         id: "node_cr_1",
@@ -436,12 +436,36 @@ const ROADMAP_MODULES = [
       {
         id: "node_cr_2",
         stepNumber: "02",
+        type: "theory",
+        icon: "puzzle",
+        title: "Vai trò Tín dụng & Điểm Tín dụng (CIC)",
+        subtitle: "Trách nhiệm người vay, lịch sử tín dụng và bẫy nợ xấu",
+        xp: 30,
+        duration: "4 phút",
+        content: [
+          {
+            heading: "1. Vai trò của tín dụng đối với nền kinh tế",
+            text: "• Đối với sản xuất: Là đòn bẩy tài chính quan trọng, cung cấp vốn kịp thời giúp doanh nghiệp mở rộng quy mô, ứng dụng công nghệ và duy trì chu kỳ sản xuất liên tục.\n• Đối với đời sống: Giúp cá nhân trang trải các nhu cầu cấp thiết (học tập, mua nhà, phương tiện) trước khi tích lũy đủ tiền mặt."
+          },
+          {
+            heading: "2. Nghĩa vụ người vay & Hệ thống xếp hạng CIC",
+            text: "• Người vay phải sử dụng vốn đúng mục đích cam kết và có trách nhiệm hoàn trả đầy đủ gốc lẫn lãi đúng kỳ hạn.\n• Trung tâm Thông tin Tín dụng Quốc gia (CIC) ghi nhận toàn bộ lịch sử thanh toán nợ. Nếu trả chậm hoặc bùng nợ, bạn sẽ bị xếp vào nhóm nợ xấu (Nhóm 3, 4, 5) và bị từ chối vay vốn tại mọi ngân hàng trong 3–5 năm."
+          },
+          {
+            heading: "3. Nhận diện bẫy tín dụng đen & lừa đảo vay online",
+            text: "• Tuyệt đối không vay tiền qua app không rõ nguồn gốc, app yêu cầu cấp quyền truy cập danh bạ điện thoại hoặc thế chấp tài khoản iCloud.\n• Cảnh giác với chiêu trò 'phí làm hồ sơ', 'phí giải ngân trước'. Ngân hàng và tổ chức tài chính chính thống KHÔNG BAO GIỜ thu phí giải ngân trước."
+          }
+        ]
+      },
+      {
+        id: "node_cr_3",
+        stepNumber: "03",
         type: "practice",
         icon: "lightning",
         title: "Luyện tập: Phân biệt các hình thức tín dụng",
-        subtitle: "Củng cố nhận diện các loại hình tín dụng và tính pháp lý",
-        xp: 35,
-        duration: "4 phút",
+        subtitle: "Hình thức 1: Trắc nghiệm 4 lựa chọn & Hình thức 2: Đúng - Sai",
+        xp: 40,
+        duration: "5 phút",
         mcqQuestions: [
           {
             id: "mcq_cr_1",
@@ -464,6 +488,28 @@ const ROADMAP_MODULES = [
               { id: "D", text: "Ủy ban Chứng khoán" }
             ],
             explanation: "Đúng! Bộ Tài chính là cơ quan đại diện Nhà nước phát hành Trái phiếu chính phủ để huy động vốn đầu tư phát triển đất nước."
+          },
+          {
+            id: "mcq_cr_3",
+            question: "Khoản vay nào sau đây thuộc hình thức tín dụng tiêu dùng?",
+            options: [
+              { id: "A", text: "Sinh viên mua laptop trả góp qua công ty tài chính", isCorrect: true },
+              { id: "B", text: "Nhà máy dệt mua chịu bông sợi từ nhà cung ứng" },
+              { id: "C", text: "Kho bạc Nhà nước huy động vốn qua công trái" },
+              { id: "D", text: "Ngân hàng Nhà nước tái cấp vốn cho ngân hàng thương mại" }
+            ],
+            explanation: "Chính xác! Tín dụng tiêu dùng phục vụ trực tiếp nhu cầu mua sắm sinh hoạt cá nhân của người dân."
+          },
+          {
+            id: "mcq_cr_4",
+            question: "Hậu quả nghiêm trọng nhất của việc chậm thanh toán nợ vay ngân hàng là:",
+            options: [
+              { id: "A", text: "Bị ghi nhận nợ xấu trên hệ thống CIC và bị hạn chế vay vốn trong 3-5 năm", isCorrect: true },
+              { id: "B", text: "Chỉ bị nhân viên gọi điện nhắc nhở nhẹ nhàng" },
+              { id: "C", text: "Được ngân hàng xóa nợ tự động" },
+              { id: "D", text: "Được tặng thêm điểm thưởng tín dụng" }
+            ],
+            explanation: "Đúng! Lịch sử tín dụng xấu trên CIC sẽ khiến bạn mất hoàn toàn cơ hội vay vốn mua nhà, xe hoặc kinh doanh trong tương lai."
           }
         ],
         tfQuestions: [
@@ -472,26 +518,60 @@ const ROADMAP_MODULES = [
             statement: "Hoạt động cho vay học sinh, sinh viên có hoàn cảnh khó khăn của Ngân hàng Chính sách xã hội mang mục đích kinh doanh tìm kiếm lợi nhuận.",
             answer: false,
             explanation: "Không tán thành (Sai). Tín dụng nhà nước qua Ngân hàng Chính sách xã hội hoạt động hoàn toàn phi lợi nhuận nhằm thực hiện an sinh xã hội."
+          },
+          {
+            id: "tf_cr_2",
+            statement: "Tín dụng thương mại là quan hệ vay mượn tiền mặt trực tiếp giữa cá nhân người mua và cửa hàng bán lẻ.",
+            answer: false,
+            explanation: "Không tán thành (Sai). Tín dụng thương mại là quan hệ giữa các DOANH NGHIỆP mua bán chịu HÀNG HÓA cho nhau."
+          },
+          {
+            id: "tf_cr_3",
+            statement: "Người sử dụng thẻ tín dụng có thể chi tiêu trước và hoàn trả sau trong khoảng thời gian miễn lãi (thường 45-55 ngày) của ngân hàng.",
+            answer: true,
+            explanation: "Tán thành (Đúng). Đây là tính năng thanh toán trả chậm thông minh của thẻ tín dụng nếu biết quản lý chi tiêu kỷ luật."
+          },
+          {
+            id: "tf_cr_4",
+            statement: "Khi vay tín chấp tại ngân hàng, người vay bắt buộc phải mang giấy tờ nhà đất hoặc ô tô đến thế chấp.",
+            answer: false,
+            explanation: "Không tán thành (Sai). Cho vay tín chấp dựa trên uy tín và khả năng chứng minh thu nhập của người vay, KHÔNG yêu cầu tài sản thế chấp."
           }
         ]
       },
       {
-        id: "node_cr_3",
-        stepNumber: "03",
+        id: "node_cr_4",
+        stepNumber: "04",
         type: "scenario",
         icon: "target",
-        title: "Tình huống: Trái phiếu Chính phủ & Vay vốn HSSV",
-        subtitle: "Tìm hiểu chính sách hỗ trợ vốn học tập và đầu tư an toàn",
-        xp: 45,
-        duration: "4 phút",
+        title: "Tình huống: Vay vốn HSSV & Cảnh báo Tín dụng đen",
+        subtitle: "Ứng dụng phân tích quyết định tài chính và phòng ngừa rủi ro",
+        xp: 50,
+        duration: "5 phút",
         scenarios: [
           {
             id: "sc_cr_1",
             tag: "Tín dụng nhà nước",
-            title: "Tình huống: Gói vay ưu đãi HSSV theo Quyết định 157",
+            title: "Tình huống 1: Gói vay ưu đãi HSSV theo Quyết định 157",
             prompt: "Bạn Nam là sinh viên năm nhất có hoàn cảnh gia đình khó khăn. Nam muốn tiếp tục theo học đại học nhưng lo lắng về tiền học phí và sinh hoạt phí. Theo em, Nam có thể tiếp cận kênh tín dụng nào của Nhà nước và lãi suất ra sao?",
             quickChips: ["Ngân hàng Chính sách Xã hội", "Lãi suất ưu đãi", "Phi lợi nhuận"],
             guide: "• Kênh tín dụng: Vay vốn qua Ngân hàng Chính sách xã hội (chi nhánh cấp xã/phường hoặc ủy thác qua Đoàn Thanh niên/Hội Phụ nữ).\n• Đặc điểm: Lãi suất siêu ưu đãi, không yêu cầu tài sản thế chấp và chỉ phải hoàn trả sau khi tốt nghiệp ra trường có việc làm."
+          },
+          {
+            id: "sc_cr_2",
+            tag: "Tín dụng thương mại",
+            title: "Tình huống 2: Doanh nghiệp A xuất hàng bán chịu cho Siêu thị B",
+            prompt: "Công ty thực phẩm A xuất lô hàng 500 triệu đồng cho hệ thống siêu thị B và thỏa thuận siêu thị B được thanh toán sau 45 ngày. Đây là hình thức tín dụng gì? Nếu siêu thị B chậm trả, công ty A sẽ chịu rủi ro nào?",
+            quickChips: ["Tín dụng thương mại", "Hàng hóa làm vốn", "Rủi ro dòng tiền"],
+            guide: "• Hình thức: Tín dụng thương mại (mua bán chịu giữa hai doanh nghiệp).\n• Rủi ro của bên bán: Công ty A bị đọng vốn, thiếu hụt dòng tiền để trả lương công nhân và nhập nguyên liệu sản xuất mới."
+          },
+          {
+            id: "sc_cr_3",
+            tag: "Cảnh báo lừa đảo",
+            title: "Tình huống 3: Nhận diện bẫy vay tiền qua mạng xã hội",
+            prompt: "Một người tự xưng là nhân viên ngân hàng nhắn tin hỗ trợ sinh viên vay 20 triệu không cần chứng minh thu nhập, nhưng yêu cầu nộp trước 1.5 triệu 'phí duyệt hồ sơ nhanh'. Em sẽ xử lý thế nào?",
+            quickChips: ["Lừa đảo chiếm đoạt", "Tuyệt đối không chuyển tiền", "Báo cơ quan công an"],
+            guide: "• Khẳng định: 100% là thủ đoạn lừa đảo giả mạo tín dụng.\n• Xử lý: Tuyệt đối KHÔNG chuyển tiền phí trước. Ngân hàng chính quy luôn trừ các khoản phí hợp pháp (nếu có) trực tiếp vào số tiền giải ngân, không bao giờ yêu cầu chuyển khoản riêng vào tài khoản cá nhân."
           }
         ]
       }
@@ -526,6 +606,54 @@ export default function LearningRoadmap({ onAsk, T, userName = "Phát Nguyễn T
   const currentModule = useMemo(() => {
     return ROADMAP_MODULES.find((m) => m.id === selectedModuleId) || ROADMAP_MODULES[1];
   }, [selectedModuleId]);
+
+  // Ref và state đo tọa độ chính xác của các chặng để vẽ đường uốn lượn nối trọn vẹn Chặng 01 -> 02 -> 03 -> 04
+  const containerRef = useRef(null);
+  const nodeRefs = useRef({});
+  const [pathData, setPathData] = useState("");
+
+  useEffect(() => {
+    const updatePath = () => {
+      if (!containerRef.current) return;
+      const containerRect = containerRef.current.getBoundingClientRect();
+      const points = [];
+
+      currentModule.nodes.forEach((node) => {
+        const el = nodeRefs.current[node.id];
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          const x = rect.left - containerRect.left + rect.width / 2;
+          const y = rect.top - containerRect.top + rect.height / 2;
+          points.push({ x, y });
+        }
+      });
+
+      if (points.length < 2) return;
+
+      let d = `M ${points[0].x} ${points[0].y}`;
+      for (let i = 0; i < points.length - 1; i++) {
+        const p1 = points[i];
+        const p2 = points[i + 1];
+        const dy = p2.y - p1.y;
+        const cy1 = p1.y + dy * 0.5;
+        const cy2 = p2.y - dy * 0.5;
+        d += ` C ${p1.x} ${cy1}, ${p2.x} ${cy2}, ${p2.x} ${p2.y}`;
+      }
+
+      setPathData(d);
+    };
+
+    updatePath();
+    const t1 = setTimeout(updatePath, 60);
+    const t2 = setTimeout(updatePath, 250);
+    window.addEventListener("resize", updatePath);
+
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+      window.removeEventListener("resize", updatePath);
+    };
+  }, [selectedModuleId, currentModule]);
 
   const markNodeComplete = (nodeId, earnedXp = 30) => {
     const nextCompleted = { ...completedNodes, [nodeId]: true };
@@ -780,43 +908,52 @@ export default function LearningRoadmap({ onAsk, T, userName = "Phát Nguyễn T
           </div>
         </div>
 
-        {/* ── SVG ĐƯỜNG CONG UỐN LƯỢN CHUẨN DUOLINGO (WINDING TRAIL) ── */}
+        {/* ── CÁC NODE TRÒN 3D DỌC THEO CON ĐƯỜNG & SVG NỐI CHẶNG ── */}
         <div
+          ref={containerRef}
           style={{
-            position: "absolute",
-            inset: 0,
-            top: 130,
-            bottom: 40,
-            pointerEvents: "none",
-            zIndex: 1,
             display: "flex",
-            justifyContent: "center",
+            flexDirection: "column",
+            gap: 38,
+            position: "relative",
+            zIndex: 2,
           }}
         >
-          <svg width="280" height="420" viewBox="0 0 280 420" fill="none" xmlns="http://www.w3.org/2000/svg">
+          {/* SVG ĐƯỜNG CONG UỐN LƯỢN NỐI TRỌN VẸN 4 CHẶNG (DUOLINGO WINDING TRAIL) */}
+          <svg
+            style={{
+              position: "absolute",
+              top: 0,
+              left: 0,
+              width: "100%",
+              height: "100%",
+              pointerEvents: "none",
+              zIndex: 1,
+              overflow: "visible",
+            }}
+          >
             <path
-              d="M 90 40 C 30 110, 240 110, 190 150 C 140 200, 30 200, 80 260 C 130 320, 230 320, 140 380"
+              d={pathData || "M 85 38 C 85 119, 195 119, 195 200 C 195 281, 90 281, 90 362 C 90 443, 175 443, 175 524"}
               stroke={currentModule.border}
               strokeWidth="12"
               strokeLinecap="round"
               strokeDasharray="10 8"
+              fill="none"
             />
             <path
-              d="M 90 40 C 30 110, 240 110, 190 150 C 140 200, 30 200, 80 260 C 130 320, 230 320, 140 380"
+              d={pathData || "M 85 38 C 85 119, 195 119, 195 200 C 195 281, 90 281, 90 362 C 90 443, 175 443, 175 524"}
               stroke="#FFFFFF"
               strokeWidth="4"
               strokeLinecap="round"
+              fill="none"
             />
           </svg>
-        </div>
 
-        {/* ── CÁC NODE TRÒN 3D DỌC THEO CON ĐƯỜNG ── */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 38, position: "relative", zIndex: 2 }}>
           {currentModule.nodes.map((node, index) => {
             const isCompleted = !!completedNodes[node.id];
             const isNextToPlay = !isCompleted && (index === 0 || !!completedNodes[currentModule.nodes[index - 1]?.id]);
 
-            // Tọa độ zíc zắc lệch trái/phải: [-55px, 55px, -50px, 30px]
+            // Tọa độ zíc zắc lệch trái/phải: [-55px, 55px, -50px, 35px]
             const xOffsets = [-55, 55, -50, 35];
             const xOffset = xOffsets[index % xOffsets.length];
 
@@ -831,6 +968,7 @@ export default function LearningRoadmap({ onAsk, T, userName = "Phát Nguyễn T
                   alignItems: "center",
                   transform: `translateX(${xOffset}px)`,
                   position: "relative",
+                  zIndex: 2,
                 }}
               >
                 {/* Bong bóng nói "CHẠM ĐỂ BẮT ĐẦU" nhấp nháy trên node tiếp theo */}
@@ -886,6 +1024,7 @@ export default function LearningRoadmap({ onAsk, T, userName = "Phát Nguyễn T
 
                 {/* NÚT TRÒN DUOLINGO 3D CHUNKY BUTTON */}
                 <button
+                  ref={(el) => (nodeRefs.current[node.id] = el)}
                   onClick={() => setActiveSession({ module: currentModule, node, subStep: 0, currentIdx: 0 })}
                   style={{
                     width: 76,
