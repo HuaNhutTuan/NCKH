@@ -14,9 +14,9 @@ import {
 const ROADMAP_MODULES = [
   {
     id: "module_interest",
-    index: "PHẦN 1",
+    index: "1",
     title: "LÃI SUẤT & TRẢ GÓP",
-    badgeLabel: "PHẦN 1: LÃI SUẤT",
+    badgeLabel: "LÃI SUẤT",
     shortTag: "Toán Tài Chính & Trả Góp",
     iconSymbol: "🪙",
     color: "#EA580C", // Nâu cam caramel
@@ -197,9 +197,9 @@ const ROADMAP_MODULES = [
   },
   {
     id: "module_inflation",
-    index: "PHẦN 2",
+    index: "2",
     title: "LẠM PHÁT & CPI",
-    badgeLabel: "PHẦN 2: LẠM PHÁT",
+    badgeLabel: "LẠM PHÁT",
     shortTag: "Trọng Tâm SGK KT&PL 11",
     iconSymbol: "📈",
     color: "#F59E0B", // Vàng cam Canva
@@ -396,9 +396,9 @@ const ROADMAP_MODULES = [
   },
   {
     id: "module_credit",
-    index: "PHẦN 3",
+    index: "3",
     title: "TÍN DỤNG & THẺ VAY",
-    badgeLabel: "PHẦN 3: TÍN DỤNG",
+    badgeLabel: "TÍN DỤNG",
     shortTag: "Bài 9 SGK KT&PL 10",
     iconSymbol: "💳",
     color: "#E11D48", // Đỏ san hô / Ruby
@@ -624,7 +624,7 @@ export default function LearningRoadmap({ onAsk, T, userName = "Phát Nguyễn T
                 key={m.id}
                 onClick={() => setSelectedModuleId(m.id)}
                 style={{
-                  padding: "12px 10px",
+                  padding: "14px 8px",
                   borderRadius: 16,
                   border: active ? `2.5px solid ${m.color}` : "1.5px solid #E2E8F0",
                   background: active ? m.colorGradient : "#FFFFFF",
@@ -634,7 +634,7 @@ export default function LearningRoadmap({ onAsk, T, userName = "Phát Nguyễn T
                   flexDirection: "column",
                   alignItems: "center",
                   justifyContent: "center",
-                  gap: 5,
+                  gap: 6,
                   boxShadow: active ? `0 8px 18px ${m.color}45` : "0 2px 6px rgba(0,0,0,0.03)",
                   transform: active ? "translateY(-2px)" : "translateY(0)",
                   transition: "all 0.2s cubic-bezier(0.16, 1, 0.3, 1)",
@@ -643,24 +643,10 @@ export default function LearningRoadmap({ onAsk, T, userName = "Phát Nguyễn T
                 }}
               >
                 {/* Biểu tượng lớn */}
-                <span style={{ fontSize: 24, lineHeight: 1 }}>{m.iconSymbol}</span>
+                <span style={{ fontSize: 26, lineHeight: 1 }}>{m.iconSymbol}</span>
 
-                <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.02em", whiteSpace: "nowrap" }}>
+                <span style={{ fontSize: 12, fontWeight: 800, letterSpacing: "0.03em", whiteSpace: "nowrap" }}>
                   {m.badgeLabel}
-                </span>
-
-                <span
-                  style={{
-                    fontSize: 9,
-                    fontWeight: 600,
-                    opacity: active ? 0.9 : 0.6,
-                    whiteSpace: "nowrap",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    maxWidth: "100%",
-                  }}
-                >
-                  {m.shortTag}
                 </span>
 
                 {/* Chấm tròn phát sáng khi active */}
