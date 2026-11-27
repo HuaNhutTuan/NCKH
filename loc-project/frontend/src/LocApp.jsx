@@ -501,10 +501,70 @@ export default function LocApp() {
   async function sendChat(textOverride) {
     const text = (textOverride ?? chatInput).trim();
     if (!text || chatLoading) return;
-    const nextMessages = [...messages, { role: "user", text }];
-    setMessages(nextMessages);
     setChatInput("");
     setChatLoading(true);
+
+    // 1. Tự động nhận diện thu/chi từ câu nói hoặc tin nhắn chat
+    let autoRecorded = [];
+    try {
+      const parseResult = await multimodalApi.parseText(token, text);
+      if (parseResult && Array.isArray(parseResult.transactions) && parseResult.transactions.length > 0) {
+        for (const item of parseResult.transactions) {
+          try {
+            const payload = {
+              type: item.type,
+              category: item.category,
+              amount: item.amount,
+              note: item.note || "(từ tin nhắn chat)",
+              date: item.date || todayStr(),
+            };
+            const { transaction } = await transactionsApi.create(token, payload);
+            autoRecorded.push({ ...transaction, cat: transaction.category, amount: Number(transaction.amount) });
+          } catch (createErr) {
+            console.error("Lỗi lưu giao dịch tự động:", createErr);
+            const localFallback = {
+              id: Date.now() + Math.floor(Math.random() * 1000),
+              type: item.type,
+              category: item.category,
+              cat: item.category,
+              amount: Number(item.amount),
+              note: item.note || "(từ tin nhắn chat)",
+              date: item.date || todayStr(),
+            };
+            autoRecorded.push(localFallback);
+          }
+        }
+
+        if (autoRecorded.length > 0) {
+          setTransactions((prev) => [...autoRecorded.slice().reverse(), ...prev]);
+          setToast({
+            message: `⚡ Đã tự động cập nhật ${autoRecorded.length} khoản thu/chi vào Sổ giao dịch!`,
+            type: "success",
+            duration: 6000,
+            undoLabel: "Hoàn tác",
+            onUndo: async () => {
+              for (const item of autoRecorded) {
+                try {
+                  await transactionsApi.remove(token, item.id);
+                } catch (e) {}
+              }
+              setTransactions((prev) => prev.filter((t) => !autoRecorded.some((r) => r.id === t.id)));
+              setToast({ message: "Đã hoàn tác các khoản vừa ghi nhận.", type: "info" });
+            },
+          });
+        }
+      }
+    } catch (parseErr) {
+      console.warn("Không nhận diện được giao dịch từ chat:", parseErr.message);
+    }
+
+    const userMsg = {
+      role: "user",
+      text,
+      recordedTransactions: autoRecorded.length > 0 ? autoRecorded : undefined,
+    };
+    const nextMessages = [...messages, userMsg];
+    setMessages(nextMessages);
 
     const topCats = Object.entries(stats.byCat)
       .sort((a, b) => b[1] - a[1])
@@ -512,7 +572,7 @@ export default function LocApp() {
       .map(([id, val]) => `${catMeta(id).label}: ${fmtVND(val)}`)
       .join(", ");
 
-    const systemPrompt = `Bạn là "Tuấn", Cố vấn Giáo dục Tài chính Cá nhân đồng hành (Peer-Mentor) theo phương pháp gợi mở Socratic dành cho sinh viên Việt Nam (Đề tài Nghiên cứu Khoa học).
+    let systemPrompt = `Bạn là "Tuấn", Cố vấn Giáo dục Tài chính Cá nhân đồng hành (Peer-Mentor) theo phương pháp gợi mở Socratic dành cho sinh viên Việt Nam (Đề tài Nghiên cứu Khoa học).
 HÌNH TƯỢNG SƯ PHẠM & NGUYÊN TẮC SOCRATIC:
 1. KHÔNG GIẢI BÀI HỘ: Khi sinh viên hỏi nên chi tiêu thế nào hay có nên mua gì không, không lập sẵn kế hoạch hay phán xét, mà đặt câu hỏi gợi mở để người học tự rà soát chi phí Thiết yếu (Needs) vs Mong muốn (Wants).
 2. TIẾP CẬN 4 BẬC THANG NHẬN THỨC: Chẩn đoán (Diagnosis) -> Gợi ý phản tư (Reflection) -> Thử thách hành động (Action Challenge) -> Đúc kết bài học (Consolidation).
@@ -527,6 +587,11 @@ DỮ LIỆU TÀI CHÍNH THÁNG NÀY CỦA SINH VIÊN:
 - Điểm kỷ luật: ${stats.disciplineScore || 80}/100.
 - Top danh mục chi: ${topCats || "chưa có"}. ${overBudgetCats.length ? "Đã vượt hạn mức ở: " + overBudgetCats.join(", ") + "." : "Ngân sách an toàn."}
 Hãy dùng dữ liệu này để đưa ra câu hỏi gợi mở hoặc lời khuyên sư phạm phù hợp.`;
+
+    if (autoRecorded.length > 0) {
+      const summaryList = autoRecorded.map(t => `${t.note}: ${fmtVND(t.amount)} (${t.type === "income" ? "Khoản thu" : "Khoản chi"})`).join(", ");
+      systemPrompt += `\n\nTHÔNG BÁO TỰ ĐỘNG TỪ HỆ THỐNG: Hệ thống vừa tự động ghi nhận ${autoRecorded.length} giao dịch sau vào Sổ giao dịch & Ngân sách của sinh viên: [${summaryList}]. Trong câu trả lời, hãy xác nhận bạn đã ghi chép lại các khoản này vào sổ chi tiêu, sau đó đưa ra lời khuyên hoặc câu hỏi gợi mở sư phạm phù hợp.`;
+    }
 
     let hasAddedBotMsg = false;
 
@@ -2986,35 +3051,65 @@ function ChatTab({ messages, chatInput, setChatInput, chatLoading, sendChat, cha
 
         {/* Danh sách tin nhắn */}
         {messages.map((m, i) => (
-          <div key={i} style={{ display: "flex", justifyContent: m.role === "user" ? "flex-end" : "flex-start", alignItems: "flex-end", gap: 7, flexShrink: 0 }}>
-            {m.role === "assistant" && (
-              <img
-                src={tuanAvatar}
-                alt="Tuấn"
-                style={{
-                  width: 28,
-                  height: 28,
-                  borderRadius: "50%",
-                  objectFit: "cover",
-                  objectPosition: "center 20%",
-                  border: `1.5px solid ${T.teal}44`,
-                  flexShrink: 0,
-                  marginBottom: 2,
-                }}
-              />
-            )}
-            <div style={{
-              maxWidth: "82%", padding: "9px 12px", borderRadius: 14,
-              borderBottomRightRadius: m.role === "user" ? 3 : 14,
-              borderBottomLeftRadius: m.role === "user" ? 14 : 3,
-              background: m.role === "user" ? T.teal : T.card,
-              color: m.role === "user" ? "#fff" : T.ink,
-              border: m.role === "user" ? "none" : `1px solid ${T.border}`,
-              fontSize: 13, lineHeight: 1.55, whiteSpace: "pre-wrap",
-              wordBreak: "break-word",
-            }}>
-              {m.text}
+          <div key={i} style={{ display: "flex", flexDirection: "column", alignItems: m.role === "user" ? "flex-end" : "flex-start", gap: 4, flexShrink: 0 }}>
+            <div style={{ display: "flex", justifyContent: m.role === "user" ? "flex-end" : "flex-start", alignItems: "flex-end", gap: 7 }}>
+              {m.role === "assistant" && (
+                <img
+                  src={tuanAvatar}
+                  alt="Tuấn"
+                  style={{
+                    width: 28,
+                    height: 28,
+                    borderRadius: "50%",
+                    objectFit: "cover",
+                    objectPosition: "center 20%",
+                    border: `1.5px solid ${T.teal}44`,
+                    flexShrink: 0,
+                    marginBottom: 2,
+                  }}
+                />
+              )}
+              <div style={{
+                maxWidth: "82%", padding: "9px 12px", borderRadius: 14,
+                borderBottomRightRadius: m.role === "user" ? 3 : 14,
+                borderBottomLeftRadius: m.role === "user" ? 14 : 3,
+                background: m.role === "user" ? T.teal : T.card,
+                color: m.role === "user" ? "#fff" : T.ink,
+                border: m.role === "user" ? "none" : `1px solid ${T.border}`,
+                fontSize: 13, lineHeight: 1.55, whiteSpace: "pre-wrap",
+                wordBreak: "break-word",
+              }}>
+                {m.text}
+              </div>
             </div>
+
+            {/* Thẻ tự động cập nhật vào Sổ giao dịch */}
+            {m.recordedTransactions && m.recordedTransactions.length > 0 && (
+              <div style={{
+                maxWidth: "82%",
+                padding: "8px 12px",
+                background: "#ECFDF5",
+                border: "1px solid #A7F3D0",
+                borderRadius: 12,
+                fontSize: 12,
+                color: "#065F46",
+                boxShadow: "0 2px 6px rgba(16,185,129,0.08)",
+                marginLeft: m.role === "assistant" ? 35 : 0,
+              }}>
+                <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 5, marginBottom: 4 }}>
+                  <CheckCircle2 size={14} color="#059669" />
+                  Đã tự động ghi vào Sổ giao dịch ({m.recordedTransactions.length} khoản):
+                </div>
+                {m.recordedTransactions.map((tx, idx) => (
+                  <div key={idx} style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 2, fontSize: 11.5 }}>
+                    <span>• {tx.note} ({catMeta(tx.cat || tx.category).label})</span>
+                    <strong style={{ color: tx.type === "income" ? "#047857" : "#B91C1C" }}>
+                      {tx.type === "income" ? "+" : "-"}{fmtVND(tx.amount)}
+                    </strong>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         ))}
         {chatLoading && (

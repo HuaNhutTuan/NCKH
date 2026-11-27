@@ -8,6 +8,7 @@ import {
 import { formatThousands, parseThousands } from "../../utils/format";
 import SwipeGame from "./SwipeGame";
 import DetectiveGame from "./DetectiveGame";
+import LearningRoadmap from "./LearningRoadmap";
 
 const fmtVND = (n) => Math.round(n).toLocaleString("vi-VN") + " đ";
 
@@ -164,7 +165,7 @@ const LESSON_ARTICLES = [
 ];
 
 export default function LearnTab({ onAsk, stats, transactions }) {
-  const [subTab, setSubTab] = useState("swipe"); // "swipe" | "detective" | "simulator" | "quiz" | "lessons" | "quests"
+  const [subTab, setSubTab] = useState("roadmap"); // "roadmap" | "swipe" | "detective" | "simulator" | "quiz" | "lessons" | "quests"
 
   // ---------- Trắc nghiệm State ----------
   const [quizAnswers, setQuizAnswers] = useState({});
@@ -673,6 +674,7 @@ export default function LearnTab({ onAsk, stats, transactions }) {
         }}
       >
         {[
+          { id: "roadmap", label: "Lộ trình Chuẩn Canva", Icon: GraduationCap },
           { id: "swipe", label: "Gạt Thẻ 60s", Icon: Zap },
           { id: "detective", label: "Soi Bẫy Hợp Đồng", Icon: Search },
           { id: "simulator", label: "Mô phỏng Trả góp", Icon: Calculator },
@@ -710,6 +712,15 @@ export default function LearnTab({ onAsk, stats, transactions }) {
           );
         })}
       </div>
+
+      {/* ── TAB CHÍNH: LỘ TRÌNH HỌC TẬP CHUẨN THIẾT KẾ CANVA (DUOLINGO PATH & NGÂN HÀNG BÀI TẬP) ── */}
+      {subTab === "roadmap" && (
+        <LearningRoadmap
+          onAsk={onAsk}
+          T={T}
+          userName={stats?.userName || "Phát Nguyễn Tấn"}
+        />
+      )}
 
       {/* ── TAB MỚI 1: GẠT THẺ TRÁI/PHẢI 60S (SWIPE CARDS) ── */}
       {subTab === "swipe" && (

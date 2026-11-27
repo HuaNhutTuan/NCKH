@@ -140,17 +140,7 @@ function parseGeminiJson(text) {
 }
 
 // ─── Fast Vietnamese regex parser cho các câu lệnh thông dụng ─────────────────
-function tryFastParseVietnamese(rawText) {
-  const text = rawText.trim().toLowerCase();
-
-  // Bỏ qua nếu có dấu hiệu nhóm phức tạp để Gemini xử lý
-  if (/(cùng|chia|mấy đứa|mỗi người)/i.test(text)) {
-    return null;
-  }
-
-  let amount = 0;
-
-  // Xử lý dạng: 1tr5, 1tr500, 2tr8
+function parseAmount(text) {
   const trCombinedMatch = text.match(/(\d+)\s*(?:tr|triệu)\s*(\d+)\s*(?:k|nghìn|ngàn)?/i);
   if (trCombinedMatch) {
     const main = parseInt(trCombinedMatch[1], 10) * 1000000;
@@ -158,61 +148,43 @@ function tryFastParseVietnamese(rawText) {
     if (sub < 10) sub = sub * 100000;
     else if (sub < 100) sub = sub * 10000;
     else if (sub < 1000) sub = sub * 1000;
-    amount = main + sub;
-  } else {
-    // Xử lý dạng: 1.5tr, 2 triệu
-    const trMatch = text.match(/(\d+(?:[.,]\d+)?)\s*(?:tr|triệu)/i);
-    if (trMatch) {
-      amount = Math.round(parseFloat(trMatch[1].replace(",", ".")) * 1000000);
-    } else {
-      // Xử lý dạng: 50k, 50 k, 50 nghìn, 50 ngàn
-      const kMatch = text.match(/(\d+)\s*(?:k|nghìn|ngàn)\b/i);
-      if (kMatch) {
-        amount = parseInt(kMatch[1], 10) * 1000;
-      } else {
-        // Xử lý dạng số thường: 50000, 50.000đ
-        const numMatch = text.match(/(\d[\d.,]*)\s*(?:đ|vnd|dong|đồng)?/i);
-        if (numMatch) {
-          const cleanNum = numMatch[1].replace(/[.,]/g, "");
-          const val = parseInt(cleanNum, 10);
-          if (val >= 1000) amount = val;
-          else if (val > 0 && val < 1000 && (text.includes("k") || text.includes("nghìn") || text.includes("ngàn"))) amount = val * 1000;
-        }
-      }
-    }
+    return main + sub;
   }
+  const trMatch = text.match(/(\d+(?:[.,]\d+)?)\s*(?:tr|triệu)/i);
+  if (trMatch) return Math.round(parseFloat(trMatch[1].replace(",", ".")) * 1000000);
+  const kMatch = text.match(/(\d+)\s*(?:k|nghìn|ngàn)\b/i);
+  if (kMatch) return parseInt(kMatch[1], 10) * 1000;
+  const numMatch = text.match(/(\d[\d.,]*)\s*(?:đ|vnd|dong|đồng)?/i);
+  if (numMatch) {
+    const cleanNum = numMatch[1].replace(/[.,]/g, "");
+    const val = parseInt(cleanNum, 10);
+    if (val >= 1000) return val;
+    if (val > 0 && val < 1000 && /(?:k|nghìn|ngàn)/i.test(text)) return val * 1000;
+  }
+  return 0;
+}
 
+function parseSingleClause(clause) {
+  const amount = parseAmount(clause);
   if (!amount || amount <= 0) return null;
+  const text = clause.toLowerCase();
 
-  // Xác định Loại & Danh mục
   let type = "expense";
   let category = "food";
-  let note = rawText.trim();
 
-  // Kiểm tra nếu người dùng cho người khác tiền / cho mượn (đây là CHI TIÊU)
   const isOutgoingGiving = /(?:tôi|tao|mình|em)\s+cho\s+(?:bạn|mượn|vay|nó|em|anh|chị|ai|người)/i.test(text) ||
                            /(?:cho\s+(?:bạn|nó|người khác)\s+mượn|cho\s+vay|cho\s+mượn)/i.test(text);
 
-  // Kiểm tra dấu hiệu THU NHẬP (Income)
   const isIncomeReceiving =
-    // Được cộng / chuyển / nhận / nạp
     /(?:được\s+(?:cộng|chuyển|cho|tặng|biếu|lì\s*xì|thưởng|trả|gửi|hoàn|thối|bắn|nạp|chu\s*cấp))/i.test(text) ||
-    // Nhặt được / lượm được / trúng số
     /(?:nhặt|lượm|lụm)\s+được/i.test(text) ||
     /trúng\s*(?:số|thưởng|giải|vé\s*số|minigame|độc\s*đắc)/i.test(text) ||
-    // Ai đó cho tôi / cho mình / cho em
     /(?:cho\s+(?:tôi|tao|mình|em|anh|chị|con|cháu))/i.test(text) ||
-    // Bố mẹ / anh chị / gia đình cho tiền
     /(?:ba|bố|mẹ|má|ông|bà|anh|chị|gia đình|bạn|người yêu)\s+cho\b/i.test(text) ||
-    // Lương / làm thêm / trợ cấp / học bổng
     /(?:lương|thưởng|trợ\s*cấp|học\s*bổng|tiền\s*công|thù\s*lao|hoa\s*hồng|tiền\s*tip)/i.test(text) ||
-    // Gia đình gửi tiền lên
     /(?:gia\s*đình|ba\s*mẹ|bố\s*mẹ|tiền\s*quê|tiền\s*nhà)\s*gửi/i.test(text) ||
-    // Thu về / bán được / thanh lý / bạn trả nợ / hoàn tiền
     /(?:bán\s*(?:được|sách|đồ|quần|áo|xe|ve\s*chai)|thanh\s*lý|thu\s*(?:về|được)|trả\s*nợ\s*(?:cho\s*(?:tôi|mình|em))?|bạn\s+trả\s*nợ|hoàn\s*tiền|cashback)/i.test(text) ||
-    // Nhận được tiền / chuyển khoản nhận
     /(?:nhận\s*(?:được|tiền|lương|thưởng)|chuyển\s*khoản\s*nhận|ting\s*ting)/i.test(text) ||
-    // Kiếm được tiền từ grab, việc làm
     /(?:kiếm\s*được|chạy\s*(?:grab|be|ship)\s*được)/i.test(text);
 
   if (!isOutgoingGiving && isIncomeReceiving) {
@@ -224,11 +196,9 @@ function tryFastParseVietnamese(rawText) {
     } else if (/(lương|làm\s*thêm|parttime|part-time|tiền\s*công|thù\s*lao|hoa\s*hồng|tiền\s*tip|chạy\s*(?:grab|be|ship)|gia\s*sư|dạy)/i.test(text)) {
       category = "parttime";
     } else {
-      // Bạn cho, nhặt được, được cộng, được cho, lì xì, trúng thưởng, trả nợ, thanh lý...
       category = "other_income";
     }
   } else {
-    // Nhận diện Chi tiêu
     if (/(ăn|uống|cơm|bún|phở|bánh|sáng|trưa|tối|cafe|cà phê|trà sữa|lẩu|nướng|nước|bánh mì)/i.test(text)) {
       category = "food";
     } else if (/(xăng|xe|grab|be|gojek|gửi xe|vé xe|bus|xe buýt|bắt xe)/i.test(text)) {
@@ -248,19 +218,33 @@ function tryFastParseVietnamese(rawText) {
     }
   }
 
-  // Viết hoa chữ cái đầu cho ghi chú
-  note = note.charAt(0).toUpperCase() + note.slice(1);
+  let cleanNote = clause.replace(/(\d+[\d.,]*\s*(?:tr|triệu|k|nghìn|ngàn|đ|vnd|dong|đồng)?)/gi, "").trim();
+  cleanNote = cleanNote.replace(/^(tôi|tao|mình|em|hôm nay|vừa|mới|và)\s+/i, "").trim();
+  if (!cleanNote) cleanNote = type === "income" ? "Khoản thu" : "Chi tiêu";
+  cleanNote = cleanNote.charAt(0).toUpperCase() + cleanNote.slice(1);
+
+  return { type, category, amount, note: cleanNote, date: TODAY() };
+}
+
+function tryFastParseVietnamese(rawText) {
+  const text = rawText.trim().toLowerCase();
+  if (/(cùng|chia|mấy đứa|mỗi người)/i.test(text)) {
+    return null;
+  }
+
+  // Tách câu thành các mệnh đề nếu có nhiều khoản: "ăn sáng 25k, uống nước 30k"
+  const clauses = rawText.split(/[,;\n+]|\s+và\s+/i).map(c => c.trim()).filter(Boolean);
+  const foundTxs = [];
+
+  for (const clause of clauses) {
+    const tx = parseSingleClause(clause);
+    if (tx) foundTxs.push(tx);
+  }
+
+  if (foundTxs.length === 0) return null;
 
   return {
-    transactions: [
-      {
-        type,
-        category,
-        amount,
-        note,
-        date: TODAY(),
-      },
-    ],
+    transactions: foundTxs,
     groupExpense: {
       detected: false,
       totalAmount: 0,
@@ -268,7 +252,7 @@ function tryFastParseVietnamese(rawText) {
       reason: "",
     },
     confidence: "high",
-    rawSummary: `${type === "income" ? "Khoản thu" : "Khoản chi"}: ${note} (${amount.toLocaleString("vi-VN")} đ)`,
+    rawSummary: foundTxs.map(t => `${t.note}: ${t.amount.toLocaleString("vi-VN")} đ`).join(", "),
   };
 }
 
