@@ -4,8 +4,8 @@ import {
   HelpCircle, Target, Zap, Puzzle, ChevronRight,
   ArrowRight, RotateCcw, Award, Check, X,
   BookOpen, Info, MessageCircle, AlertCircle, Share2,
-  Flame, Star, Trophy, Heart, ArrowUpRight, Lightbulb,
-  CheckCheck, Send, Compass
+  Heart, ArrowUpRight, Lightbulb,
+  CheckCheck, Send
 } from "lucide-react";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -686,63 +686,8 @@ export default function LearningRoadmap({ onAsk, T, userName = "Phát Nguyễn T
 
   return (
     <div style={{ maxWidth: 520, margin: "0 auto", paddingBottom: 40 }}>
-      {/* ── GAMIFICATION STATUS HUD (THANH CHỈ SỐ GAME) ── */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          background: "#FFFFFF",
-          border: "1.5px solid #E2E8F0",
-          borderRadius: 18,
-          padding: "10px 16px",
-          marginBottom: 16,
-          boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-          {/* Streak Flame */}
-          <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            <span style={{ fontSize: 18 }}>🔥</span>
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 800, color: "#EA580C", lineHeight: 1.1 }}>3</div>
-              <div style={{ fontSize: 9.5, fontWeight: 700, color: "#94A3B8", textTransform: "uppercase" }}>Ngày chuỗi</div>
-            </div>
-          </div>
-
-          <div style={{ width: 1, height: 24, background: "#E2E8F0" }} />
-
-          {/* XP Gems */}
-          <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            <span style={{ fontSize: 18 }}>⭐</span>
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 800, color: "#D97706", lineHeight: 1.1 }}>{userXp}</div>
-              <div style={{ fontSize: 9.5, fontWeight: 700, color: "#94A3B8", textTransform: "uppercase" }}>Điểm XP</div>
-            </div>
-          </div>
-        </div>
-
-        {/* Trình độ hiện tại */}
-        <div
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 5,
-            padding: "5px 12px",
-            borderRadius: 999,
-            background: `${currentModule.color}15`,
-            color: currentModule.color,
-            fontSize: 11,
-            fontWeight: 800,
-          }}
-        >
-          <Trophy size={13} color={currentModule.color} />
-          <span>Bậc Thầy Tài Chính</span>
-        </div>
-      </div>
-
       {/* ── 3 THẺ CHỦ ĐỀ HỌC TẬP (3D INTERACTIVE CARDS) ── */}
-      <div style={{ marginBottom: 16 }}>
+      <div style={{ marginBottom: 20 }}>
         {/* 3 Thẻ chủ đề hiện đại (3D interactive cards) */}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
           {ROADMAP_MODULES.map((m) => {
@@ -795,65 +740,6 @@ export default function LearningRoadmap({ onAsk, T, userName = "Phát Nguyễn T
               </button>
             );
           })}
-        </div>
-      </div>
-
-      {/* ── BẢN ĐỒ CHÚ THÍCH CÁC CHẶNG HỌC ── */}
-      <div
-        style={{
-          background: "#FFFFFF",
-          border: "1.5px solid #E2E8F0",
-          borderRadius: 20,
-          padding: "14px 16px",
-          marginBottom: 20,
-          boxShadow: "0 3px 10px rgba(0,0,0,0.03)",
-        }}
-      >
-        <div style={{ fontSize: 11, fontWeight: 800, color: "#64748B", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 10, display: "flex", alignItems: "center", gap: 5 }}>
-          <Compass size={13} color={currentModule.color} />
-          <span>Chú thích các chặng thử thách</span>
-        </div>
-
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px", background: "#F8FAFC", borderRadius: 12 }}>
-            <div style={{ width: 28, height: 28, borderRadius: "50%", background: currentModule.color, color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13 }}>
-              🎓
-            </div>
-            <div>
-              <div style={{ fontSize: 11, fontWeight: 700, color: "#0F172A" }}>Kiến thức</div>
-              <div style={{ fontSize: 9.5, color: "#64748B" }}>Khái niệm, đo lường</div>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px", background: "#F8FAFC", borderRadius: 12 }}>
-            <div style={{ width: 28, height: 28, borderRadius: "50%", background: currentModule.color, color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13 }}>
-              🧩
-            </div>
-            <div>
-              <div style={{ fontSize: 11, fontWeight: 700, color: "#0F172A" }}>Kiến thức</div>
-              <div style={{ fontSize: 9.5, color: "#64748B" }}>Cơ chế, Nhà nước</div>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px", background: "#F8FAFC", borderRadius: 12 }}>
-            <div style={{ width: 28, height: 28, borderRadius: "50%", background: currentModule.color, color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13 }}>
-              ⚡
-            </div>
-            <div>
-              <div style={{ fontSize: 11, fontWeight: 700, color: "#0F172A" }}>Luyện tập</div>
-              <div style={{ fontSize: 9.5, color: "#64748B" }}>Trắc nghiệm & Đúng/Sai</div>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px", background: "#F8FAFC", borderRadius: 12 }}>
-            <div style={{ width: 28, height: 28, borderRadius: "50%", background: currentModule.color, color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13 }}>
-              🎯
-            </div>
-            <div>
-              <div style={{ fontSize: 11, fontWeight: 700, color: "#0F172A" }}>Tình huống</div>
-              <div style={{ fontSize: 9.5, color: "#64748B" }}>Tự luận & Vận dụng</div>
-            </div>
-          </div>
         </div>
       </div>
 
