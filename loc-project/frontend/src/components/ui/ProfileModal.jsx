@@ -1,9 +1,11 @@
 import React, { useState, useRef, useEffect } from "react";
 import {
   X, Camera, User, Flame, Lock, Eye, EyeOff, Save, LogOut,
-  Calendar, Mail, ChevronDown, ChevronUp, Edit3, Trash2
+  Calendar, Mail, ChevronDown, ChevronUp, Edit3, Trash2,
+  Sparkles, Brain, Plus, Target, Wallet, MessageSquare
 } from "lucide-react";
-import { authApi } from "../../api";
+import { authApi, personalizationApi } from "../../api";
+import { formatThousands, parseThousands, handleNumericChange } from "../../utils/format";
 import ConfirmModal from "./ConfirmModal";
 
 const T = {
@@ -115,7 +117,16 @@ function compressImage(file, maxSize = 320, quality = 0.85) {
   });
 }
 
-export default function ProfileModal({ user, token, onClose, onLogout, onUserUpdate, onClearData }) {
+const MEM_CAT_META = {
+  financial_capacity: { label: "Năng lực tài chính", color: "#0F766E", bg: "rgba(15,118,110,0.1)" },
+  habit: { label: "Thói quen", color: "#B45309", bg: "rgba(217,164,65,0.16)" },
+  goal: { label: "Mục tiêu", color: "#1D4ED8", bg: "rgba(59,130,246,0.12)" },
+  preference: { label: "Sở thích", color: "#7C3AED", bg: "rgba(124,58,237,0.1)" },
+  context: { label: "Hoàn cảnh", color: "#4B5563", bg: "rgba(107,114,128,0.12)" },
+};
+
+export default function ProfileModal({ user, token, onClose, onLogout, onUserUpdate, onClearData, initialTab = "account" }) {
+  const [activeTab, setActiveTab] = useState(initialTab); // "account" | "personalization"
   const [name, setName] = useState(user?.name || "");
   const [email, setEmail] = useState(user?.email || "");
   const [birthday, setBirthday] = useState(toInputDate(user?.birthday || ""));
@@ -135,7 +146,114 @@ export default function ProfileModal({ user, token, onClose, onLogout, onUserUpd
   const [clearing, setClearing] = useState(false);
   const fileInputRef = useRef(null);
 
+  // State Cá nhân hóa AI & Trí nhớ
+  const [aiLoading, setAiLoading] = useState(false);
+  const [savingAi, setSavingAi] = useState(false);
+  const [aiProfile, setAiProfile] = useState({
+    occupation: "",
+    living_situation: "",
+    income_source: "",
+    monthly_income_estimate: "",
+    financial_goal: "",
+    saving_target_amount: "",
+    risk_tolerance: "balanced",
+    spending_habits_note: "",
+    communication_style: "socratic",
+  });
+  const [memories, setMemories] = useState([]);
+  const [insights, setInsights] = useState(null);
+  const [newMemCat, setNewMemCat] = useState("habit");
+  const [newMemFact, setNewMemFact] = useState("");
+  const [addingMem, setAddingMem] = useState(false);
+
   const streak = user?.streak_count || 1;
+
+  useEffect(() => {
+    if (!token) return;
+    setAiLoading(true);
+    personalizationApi
+      .get(token)
+      .then((res) => {
+        if (res.profile) {
+          setAiProfile({
+            occupation: res.profile.occupation || "",
+            living_situation: res.profile.living_situation || "",
+            income_source: res.profile.income_source || "",
+            monthly_income_estimate: res.profile.monthly_income_estimate
+              ? formatThousands(res.profile.monthly_income_estimate)
+              : "",
+            financial_goal: res.profile.financial_goal || "",
+            saving_target_amount: res.profile.saving_target_amount
+              ? formatThousands(res.profile.saving_target_amount)
+              : "",
+            risk_tolerance: res.profile.risk_tolerance || "balanced",
+            spending_habits_note: res.profile.spending_habits_note || "",
+            communication_style: res.profile.communication_style || "socratic",
+          });
+        }
+        setMemories(res.memories || []);
+        setInsights(res.insights || null);
+      })
+      .catch(() => {})
+      .finally(() => setAiLoading(false));
+  }, [token]);
+
+  async function handleSaveAiProfile() {
+    setSavingAi(true);
+    try {
+      await personalizationApi.updateProfile(token, {
+        ...aiProfile,
+        monthly_income_estimate: parseThousands(aiProfile.monthly_income_estimate) || 0,
+        saving_target_amount: parseThousands(aiProfile.saving_target_amount) || 0,
+      });
+      setToast({ type: "success", msg: "Đã lưu hồ sơ cá nhân hóa! Tuấn sẽ trả lời sát thực tế hơn." });
+    } catch (err) {
+      setToast({ type: "error", msg: err.message || "Không thể lưu hồ sơ cá nhân hóa." });
+    } finally {
+      setSavingAi(false);
+    }
+  }
+
+  async function handleAddMemory(e) {
+    e?.preventDefault();
+    const fact = newMemFact.trim();
+    if (fact.length < 3) {
+      setToast({ type: "error", msg: "Nội dung ghi nhớ cần ít nhất 3 ký tự." });
+      return;
+    }
+    setAddingMem(true);
+    try {
+      const res = await personalizationApi.addMemory(token, { category: newMemCat, fact });
+      if (res.memory) {
+        setMemories((prev) => [res.memory, ...prev]);
+        setNewMemFact("");
+        setToast({ type: "success", msg: "Tuấn đã ghi nhớ thông tin mới!" });
+      }
+    } catch (err) {
+      setToast({ type: "error", msg: err.message || "Không thể thêm ghi nhớ." });
+    } finally {
+      setAddingMem(false);
+    }
+  }
+
+  async function handleDeleteMemory(id) {
+    try {
+      await personalizationApi.deleteMemory(token, id);
+      setMemories((prev) => prev.filter((m) => m.id !== id));
+    } catch (err) {
+      setToast({ type: "error", msg: err.message || "Không thể xóa ghi nhớ." });
+    }
+  }
+
+  async function handleClearMemories() {
+    try {
+      await personalizationApi.clearMemories(token);
+      setMemories([]);
+      setToast({ type: "success", msg: "Đã xóa toàn bộ trí nhớ hội thoại của Tuấn." });
+    } catch (err) {
+      setToast({ type: "error", msg: err.message || "Không thể xóa trí nhớ." });
+    }
+  }
 
   useEffect(() => {
     if (toast) {
@@ -284,10 +402,10 @@ export default function ProfileModal({ user, token, onClose, onLogout, onUserUpd
           {/* Header */}
           <div style={{
             display: "flex", alignItems: "center", justifyContent: "space-between",
-            padding: "6px 18px 12px", borderBottom: `1px solid ${T.border}`,
+            padding: "6px 18px 10px", borderBottom: `1px solid ${T.border}`,
           }}>
             <span style={{ fontSize: 16, fontWeight: 700, color: T.tealDark, fontFamily: "'Space Grotesk', sans-serif" }}>
-              Hồ sơ cá nhân
+              Hồ sơ & Cá nhân hóa AI
             </span>
             <button
               onClick={onClose}
@@ -301,8 +419,40 @@ export default function ProfileModal({ user, token, onClose, onLogout, onUserUpd
             </button>
           </div>
 
+          {/* Tabs: Tài khoản | Cá nhân hóa AI */}
+          <div style={{ display: "flex", gap: 8, padding: "10px 18px 0" }}>
+            <button
+              type="button"
+              onClick={() => setActiveTab("account")}
+              style={{
+                flex: 1, padding: "8px 10px", borderRadius: 10, cursor: "pointer",
+                border: `1.5px solid ${activeTab === "account" ? T.teal : T.border}`,
+                background: activeTab === "account" ? "rgba(31,111,99,0.1)" : T.card,
+                color: activeTab === "account" ? T.tealDark : T.inkSoft,
+                fontSize: 12.5, fontWeight: 700,
+                display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
+              }}
+            >
+              <User size={14} /> Tài khoản
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("personalization")}
+              style={{
+                flex: 1, padding: "8px 10px", borderRadius: 10, cursor: "pointer",
+                border: `1.5px solid ${activeTab === "personalization" ? T.teal : T.border}`,
+                background: activeTab === "personalization" ? "rgba(31,111,99,0.1)" : T.card,
+                color: activeTab === "personalization" ? T.tealDark : T.inkSoft,
+                fontSize: 12.5, fontWeight: 700,
+                display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
+              }}
+            >
+              <Brain size={14} /> Cá nhân hóa AI ({memories.length})
+            </button>
+          </div>
+
           {/* Body */}
-          <div style={{ padding: "16px 18px 10px" }}>
+          <div style={{ padding: "14px 18px 10px" }}>
 
             {/* Toast */}
             {toast && (
@@ -316,6 +466,336 @@ export default function ProfileModal({ user, token, onClose, onLogout, onUserUpd
                 {toast.type === "success" ? "✅ " : "⚠️ "}{toast.msg}
               </div>
             )}
+
+            {activeTab === "personalization" ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <div style={{
+                  padding: "10px 12px", borderRadius: 12,
+                  background: "linear-gradient(135deg, rgba(31,111,99,0.08), rgba(217,164,65,0.09))",
+                  border: `1px solid ${T.border}`, fontSize: 12, color: T.ink, lineHeight: 1.45,
+                }}>
+                  <div style={{ fontWeight: 700, color: T.tealDark, display: "flex", alignItems: "center", gap: 5, marginBottom: 3 }}>
+                    <Sparkles size={14} color={T.gold} /> Trợ lý Tuấn hiểu bạn hơn
+                  </div>
+                  Cập nhật hoàn cảnh, thu nhập và mục tiêu để Tuấn tư vấn vừa túi tiền và đúng thói quen của riêng bạn.
+                </div>
+
+                {/* Insights tự động từ Sổ giao dịch */}
+                {insights && (
+                  <div style={{
+                    padding: "10px 12px", borderRadius: 12, background: T.card,
+                    border: `1px solid ${T.border}`, fontSize: 11.5, color: T.inkSoft,
+                  }}>
+                    <div style={{ fontWeight: 700, color: T.tealDark, marginBottom: 6, fontSize: 12 }}>
+                      Dữ liệu Tuấn đang phân tích từ Sổ giao dịch:
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                      <div>• Hạn mức an toàn hôm nay: <strong style={{ color: T.ink }}>{Number(insights.financial?.dailyLimit || 0).toLocaleString("vi-VN")}đ/ngày</strong> (còn {insights.financial?.daysRemaining || 1} ngày tới kỳ nhận tiền)</div>
+                      {insights.habits?.txCount30d > 0 && (
+                        <div>• Nhịp chi 30 ngày: ngày thường <strong style={{ color: T.ink }}>{Number(insights.habits.avgWeekdaySpend || 0).toLocaleString("vi-VN")}đ</strong> | cuối tuần <strong style={{ color: T.ink }}>{Number(insights.habits.avgWeekendSpend || 0).toLocaleString("vi-VN")}đ</strong></div>
+                      )}
+                      {insights.habits?.repeatedItems?.length > 0 && (
+                        <div>• Khoản chi lặp lại nhiều: <strong style={{ color: T.ink }}>{insights.habits.repeatedItems.slice(0, 3).map((r) => `${r.label} (${r.count} lần)`).join(", ")}</strong></div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {aiLoading ? (
+                  <div style={{ textAlign: "center", padding: "18px 0", fontSize: 12.5, color: T.inkSoft }}>
+                    Đang tải hồ sơ cá nhân hóa...
+                  </div>
+                ) : (
+                  <>
+                    {/* Nghề nghiệp / Tình trạng */}
+                    <div>
+                      <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
+                        Bạn đang là ai / công việc hiện tại
+                      </label>
+                      <input
+                        className="profile-input"
+                        value={aiProfile.occupation}
+                        onChange={(e) => setAiProfile((p) => ({ ...p, occupation: e.target.value }))}
+                        placeholder="VD: Sinh viên năm 2, làm thêm phục vụ..."
+                      />
+                      <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginTop: 6 }}>
+                        {["Sinh viên", "Sinh viên làm thêm", "Mới đi làm", "Freelancer"].map((tag) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => setAiProfile((p) => ({ ...p, occupation: tag }))}
+                            style={{
+                              padding: "3px 8px", borderRadius: 12, fontSize: 10.5, cursor: "pointer",
+                              border: `1px solid ${aiProfile.occupation === tag ? T.teal : T.border}`,
+                              background: aiProfile.occupation === tag ? "rgba(31,111,99,0.1)" : T.card,
+                              color: aiProfile.occupation === tag ? T.tealDark : T.inkSoft, fontWeight: 600,
+                            }}
+                          >
+                            {tag}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Hoàn cảnh sống */}
+                    <div>
+                      <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
+                        Hoàn cảnh sinh hoạt
+                      </label>
+                      <input
+                        className="profile-input"
+                        value={aiProfile.living_situation}
+                        onChange={(e) => setAiProfile((p) => ({ ...p, living_situation: e.target.value }))}
+                        placeholder="VD: Ở trọ tự lập, ở KTX, ở cùng gia đình..."
+                      />
+                      <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginTop: 6 }}>
+                        {["Ở trọ tự lập", "Ở ký túc xá", "Ở cùng gia đình"].map((tag) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => setAiProfile((p) => ({ ...p, living_situation: tag }))}
+                            style={{
+                              padding: "3px 8px", borderRadius: 12, fontSize: 10.5, cursor: "pointer",
+                              border: `1px solid ${aiProfile.living_situation === tag ? T.teal : T.border}`,
+                              background: aiProfile.living_situation === tag ? "rgba(31,111,99,0.1)" : T.card,
+                              color: aiProfile.living_situation === tag ? T.tealDark : T.inkSoft, fontWeight: 600,
+                            }}
+                          >
+                            {tag}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Nguồn thu nhập & Mức thu nhập hàng tháng */}
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                      <div>
+                        <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
+                          <Wallet size={11} style={{ verticalAlign: "middle", marginRight: 3 }} />
+                          Nguồn thu chính
+                        </label>
+                        <input
+                          className="profile-input"
+                          value={aiProfile.income_source}
+                          onChange={(e) => setAiProfile((p) => ({ ...p, income_source: e.target.value }))}
+                          placeholder="Gia đình gửi / Lương"
+                        />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
+                          Thu nhập dự kiến/tháng
+                        </label>
+                        <input
+                          className="profile-input"
+                          inputMode="numeric"
+                          value={aiProfile.monthly_income_estimate}
+                          onChange={(e) => handleNumericChange(e, (v) => setAiProfile((p) => ({ ...p, monthly_income_estimate: v })))}
+                          placeholder="VD: 3.500.000"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Mục tiêu tài chính */}
+                    <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 8 }}>
+                      <div>
+                        <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
+                          <Target size={11} style={{ verticalAlign: "middle", marginRight: 3 }} />
+                          Mục tiêu tài chính chính
+                        </label>
+                        <input
+                          className="profile-input"
+                          value={aiProfile.financial_goal}
+                          onChange={(e) => setAiProfile((p) => ({ ...p, financial_goal: e.target.value }))}
+                          placeholder="VD: Mua laptop, không âm cuối tháng..."
+                        />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
+                          Số tiền mục tiêu
+                        </label>
+                        <input
+                          className="profile-input"
+                          inputMode="numeric"
+                          value={aiProfile.saving_target_amount}
+                          onChange={(e) => handleNumericChange(e, (v) => setAiProfile((p) => ({ ...p, saving_target_amount: v })))}
+                          placeholder="VD: 5.000.000"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Thói quen tự mô tả */}
+                    <div>
+                      <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
+                        Thói quen / sở thích chi tiêu của bạn
+                      </label>
+                      <textarea
+                        className="profile-input"
+                        rows={2}
+                        value={aiProfile.spending_habits_note}
+                        onChange={(e) => setAiProfile((p) => ({ ...p, spending_habits_note: e.target.value }))}
+                        placeholder="VD: Hay uống trà sữa buổi chiều, cuối tuần hay đi ăn với bạn, đang cắt giảm mua sắm Shopee..."
+                        style={{ resize: "vertical" }}
+                      />
+                    </div>
+
+                    {/* Phong cách trả lời & Mức kỷ luật */}
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                      <div>
+                        <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
+                          <MessageSquare size={11} style={{ verticalAlign: "middle", marginRight: 3 }} />
+                          Phong cách của Tuấn
+                        </label>
+                        <select
+                          className="profile-input"
+                          value={aiProfile.communication_style}
+                          onChange={(e) => setAiProfile((p) => ({ ...p, communication_style: e.target.value }))}
+                        >
+                          <option value="socratic">Gợi mở Socratic</option>
+                          <option value="gentle">Nhẹ nhàng khích lệ</option>
+                          <option value="direct">Thẳng thắn thực tế</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
+                          Mức ưu tiên tiết kiệm
+                        </label>
+                        <select
+                          className="profile-input"
+                          value={aiProfile.risk_tolerance}
+                          onChange={(e) => setAiProfile((p) => ({ ...p, risk_tolerance: e.target.value }))}
+                        >
+                          <option value="conservative">Tiết kiệm chặt</option>
+                          <option value="balanced">Cân bằng 50/30/20</option>
+                          <option value="flexible">Linh hoạt trải nghiệm</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleSaveAiProfile}
+                      disabled={savingAi}
+                      style={{
+                        width: "100%", padding: "10px", borderRadius: 12,
+                        background: `linear-gradient(135deg, ${T.teal}, ${T.tealDark})`,
+                        color: "#fff", border: "none", fontSize: 13.5, fontWeight: 700,
+                        cursor: savingAi ? "not-allowed" : "pointer", opacity: savingAi ? 0.7 : 1,
+                        display: "flex", alignItems: "center", justifyContent: "center", gap: 7,
+                      }}
+                    >
+                      <Save size={15} />
+                      {savingAi ? "Đang lưu..." : "Lưu hồ sơ cá nhân hóa AI"}
+                    </button>
+
+                    {/* Trí nhớ dài hạn của Tuấn */}
+                    <div style={{ borderTop: `1px solid ${T.border}`, paddingTop: 12 }}>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+                        <span style={{ fontSize: 13, fontWeight: 700, color: T.tealDark, display: "flex", alignItems: "center", gap: 5 }}>
+                          <Brain size={14} color={T.teal} /> Trí nhớ dài hạn của Tuấn ({memories.length})
+                        </span>
+                        {memories.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleClearMemories}
+                            style={{
+                              background: "none", border: "none", color: T.brick,
+                              fontSize: 11, fontWeight: 600, cursor: "pointer", textDecoration: "underline",
+                            }}
+                          >
+                            Xóa tất cả
+                          </button>
+                        )}
+                      </div>
+
+                      <form onSubmit={handleAddMemory} style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+                        <select
+                          className="profile-input"
+                          value={newMemCat}
+                          onChange={(e) => setNewMemCat(e.target.value)}
+                          style={{ width: 125, flexShrink: 0, padding: "7px 8px", fontSize: 11.5 }}
+                        >
+                          <option value="habit">Thói quen</option>
+                          <option value="financial_capacity">Tài chính</option>
+                          <option value="goal">Mục tiêu</option>
+                          <option value="preference">Sở thích</option>
+                          <option value="context">Hoàn cảnh</option>
+                        </select>
+                        <input
+                          className="profile-input"
+                          value={newMemFact}
+                          onChange={(e) => setNewMemFact(e.target.value)}
+                          placeholder="Thêm điều muốn Tuấn nhớ..."
+                          style={{ flex: 1, padding: "7px 10px", fontSize: 12 }}
+                        />
+                        <button
+                          type="submit"
+                          disabled={addingMem}
+                          style={{
+                            padding: "0 11px", borderRadius: 10, border: "none",
+                            background: T.teal, color: "#fff", cursor: "pointer",
+                            display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
+                          }}
+                          title="Thêm ghi nhớ"
+                        >
+                          <Plus size={16} />
+                        </button>
+                      </form>
+
+                      {memories.length === 0 ? (
+                        <div style={{
+                          padding: "12px", borderRadius: 10, background: T.card,
+                          border: `1px dashed ${T.border}`, fontSize: 11.5, color: T.inkSoft, textAlign: "center",
+                        }}>
+                          Tuấn sẽ tự động ghi nhớ hoàn cảnh, thói quen và mục tiêu của bạn khi trò chuyện, hoặc bạn có thể thêm ở trên.
+                        </div>
+                      ) : (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 220, overflowY: "auto" }}>
+                          {memories.map((m) => {
+                            const meta = MEM_CAT_META[m.category] || MEM_CAT_META.context;
+                            return (
+                              <div
+                                key={m.id}
+                                style={{
+                                  display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8,
+                                  padding: "8px 10px", borderRadius: 10, background: T.card, border: `1px solid ${T.border}`,
+                                }}
+                              >
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                  <div style={{ display: "flex", alignItems: "center", gap: 5, marginBottom: 3 }}>
+                                    <span style={{
+                                      fontSize: 10, fontWeight: 700, padding: "1px 6px", borderRadius: 6,
+                                      color: meta.color, background: meta.bg,
+                                    }}>
+                                      {meta.label}
+                                    </span>
+                                    <span style={{ fontSize: 9.5, color: T.inkSoft }}>
+                                      {m.source === "manual" ? "• Bạn thêm" : "• Tự học từ chat"}
+                                    </span>
+                                  </div>
+                                  <div style={{ fontSize: 12, color: T.ink, lineHeight: 1.4 }}>{m.fact}</div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteMemory(m.id)}
+                                  title="Xóa ghi nhớ này"
+                                  style={{
+                                    background: "none", border: "none", cursor: "pointer",
+                                    color: T.inkSoft, padding: 3, flexShrink: 0,
+                                  }}
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            ) : (
+              <>
 
             {/* Avatar + Tên + Streak */}
             <div style={{ display: "flex", flexDirection: "column", alignItems: "center", marginBottom: 20 }}>
@@ -632,6 +1112,8 @@ export default function ProfileModal({ user, token, onClose, onLogout, onUserUpd
                 </div>
               )}
             </div>
+              </>
+            )}
           </div>
 
           {/* Khoảng cách dưới */}

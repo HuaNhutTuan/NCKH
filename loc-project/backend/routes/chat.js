@@ -1,6 +1,11 @@
 const express = require("express");
 const pool = require("../db");
 const { requireAuth } = require("../middleware/auth");
+const {
+  getUserPersonalizationData,
+  buildPersonalizedSystemPrompt,
+  extractAndSaveMemories,
+} = require("../services/personalization");
 
 const router = express.Router();
 router.use(requireAuth);
@@ -84,6 +89,42 @@ function prepareGeminiContents(messages) {
   return contents;
 }
 
+function extractLastUserText(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m && m.role === "user") {
+      return String(m.text || m.content || "").trim();
+    }
+  }
+  return "";
+}
+
+async function buildFullSystemPrompt(userId, { actionContext, systemPrompt }) {
+  const [personalData, kbPrompt] = await Promise.all([
+    getUserPersonalizationData(userId).catch((err) => {
+      console.warn("Không thể tải dữ liệu cá nhân hóa:", err.message);
+      return null;
+    }),
+    getActiveKnowledgePrompt(),
+  ]);
+
+  let extraAction = actionContext || "";
+  if (!extraAction && systemPrompt) {
+    const marker = "THÔNG BÁO TỰ ĐỘNG TỪ HỆ THỐNG:";
+    const idx = systemPrompt.indexOf(marker);
+    if (idx !== -1) {
+      extraAction = systemPrompt.slice(idx);
+    } else if (!systemPrompt.includes('Bạn là "Tuấn"')) {
+      extraAction = systemPrompt;
+    }
+  }
+
+  if (personalData) {
+    return buildPersonalizedSystemPrompt(personalData, extraAction) + kbPrompt;
+  }
+  return (systemPrompt || "") + kbPrompt;
+}
+
 // POST /api/chat/stream — Streaming phản hồi theo thời gian thực (SSE)
 router.post("/stream", async (req, res) => {
   try {
@@ -94,7 +135,7 @@ router.post("/stream", async (req, res) => {
       });
     }
 
-    const { messages, systemPrompt } = req.body;
+    const { messages, systemPrompt, actionContext } = req.body;
     if (!Array.isArray(messages) || messages.length === 0) {
       return res.status(400).json({ error: "Danh sách tin nhắn không hợp lệ." });
     }
@@ -104,12 +145,14 @@ router.post("/stream", async (req, res) => {
       return res.status(400).json({ error: "Không có nội dung tin nhắn của người dùng." });
     }
 
-    const kbPrompt = await getActiveKnowledgePrompt();
-    const fullSystemPrompt = (systemPrompt || "") + kbPrompt;
+    const fullSystemPrompt = await buildFullSystemPrompt(req.userId, {
+      actionContext,
+      systemPrompt,
+    });
     const requestBody = {
       contents,
       generationConfig: {
-        maxOutputTokens: 400,
+        maxOutputTokens: 650,
         temperature: 0.7,
       },
     };
@@ -129,6 +172,7 @@ router.post("/stream", async (req, res) => {
 
     const candidateModels = ["gemini-3.5-flash-lite", "gemini-3.6-flash"];
     let streamed = false;
+    let fullAssistantReply = "";
 
     for (const model of candidateModels) {
       try {
@@ -165,6 +209,7 @@ router.post("/stream", async (req, res) => {
                 const chunkText = json.candidates?.[0]?.content?.parts?.[0]?.text;
                 if (chunkText) {
                   res.write(`data: ${JSON.stringify({ text: chunkText })}\n\n`);
+                  fullAssistantReply += chunkText;
                   streamed = true;
                 }
               } catch (err) {
@@ -177,6 +222,9 @@ router.post("/stream", async (req, res) => {
         if (streamed) {
           res.write("data: [DONE]\n\n");
           res.end();
+          // Trích xuất trí nhớ dài hạn bất đồng bộ (0ms delay cho client)
+          const lastUserText = extractLastUserText(messages);
+          extractAndSaveMemories(req.userId, lastUserText, fullAssistantReply).catch(() => {});
           return;
         }
       } catch (err) {
@@ -211,7 +259,7 @@ router.post("/", async (req, res) => {
       });
     }
 
-    const { messages, systemPrompt } = req.body;
+    const { messages, systemPrompt, actionContext } = req.body;
     if (!Array.isArray(messages) || messages.length === 0) {
       return res.status(400).json({ error: "Danh sách tin nhắn không hợp lệ." });
     }
@@ -221,12 +269,14 @@ router.post("/", async (req, res) => {
       return res.status(400).json({ error: "Không có nội dung tin nhắn của người dùng." });
     }
 
-    const kbPrompt = await getActiveKnowledgePrompt();
-    const fullSystemPrompt = (systemPrompt || "") + kbPrompt;
+    const fullSystemPrompt = await buildFullSystemPrompt(req.userId, {
+      actionContext,
+      systemPrompt,
+    });
     const requestBody = {
       contents,
       generationConfig: {
-        maxOutputTokens: 400,
+        maxOutputTokens: 650,
         temperature: 0.7,
       },
     };
@@ -270,6 +320,9 @@ router.post("/", async (req, res) => {
         error: "Không nhận được phản hồi từ dịch vụ AI. Vui lòng thử lại sau.",
       });
     }
+
+    const lastUserText = extractLastUserText(messages);
+    extractAndSaveMemories(req.userId, lastUserText, reply).catch(() => {});
 
     res.json({ reply });
   } catch (err) {

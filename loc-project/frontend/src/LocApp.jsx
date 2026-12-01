@@ -12,10 +12,10 @@ import {
   ShieldCheck, ShieldAlert, Settings, Calendar, Info, Search, Pencil, User,
   Eye, EyeOff, ChevronDown, ChevronUp, Check,
   HelpCircle, MoreVertical, Globe, ChevronsRight, Car, Receipt,
-  SwitchCamera, RotateCcw, Upload,
+  SwitchCamera, RotateCcw, Upload, Brain,
 } from "lucide-react";
 import { useAuth } from "./AuthContext";
-import { transactionsApi, budgetsApi, chatApi, multimodalApi, settingsApi, knowledgeApi } from "./api";
+import { transactionsApi, budgetsApi, chatApi, multimodalApi, settingsApi, knowledgeApi, personalizationApi } from "./api";
 import Toast from "./components/ui/Toast";
 import ConfirmModal from "./components/ui/ConfirmModal";
 import OnboardingModal from "./components/onboarding/OnboardingModal";
@@ -169,6 +169,11 @@ export default function LocApp() {
     return () => clearTimeout(timer);
   }, []);
   const [showProfile, setShowProfile] = useState(false);
+  const [profileInitialTab, setProfileInitialTab] = useState("account");
+  const openProfileModal = (initialTab = "account") => {
+    setProfileInitialTab(initialTab);
+    setShowProfile(true);
+  };
   const [transactions, setTransactions] = useState([]);
   const [budgets, setBudgets] = useState({});
   const [userSettings, setUserSettings] = useState({ payday_day: 1, emergency_reserve: 0 });
@@ -230,6 +235,7 @@ export default function LocApp() {
   const [chatInput, setChatInput] = useState("");
   const [chatLoading, setChatLoading] = useState(false);
   const chatEndRef = useRef(null);
+  const lastAutoRecordedTxRef = useRef(null);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -348,11 +354,25 @@ export default function LocApp() {
     }
   }
 
-  async function handleOnboardingComplete({ initialBalance, payday_day, emergency_reserve }) {
+  async function handleOnboardingComplete({
+    initialBalance,
+    payday_day,
+    emergency_reserve,
+    living_situation,
+    monthly_income_estimate,
+    financial_goal,
+  }) {
     setShowOnboarding(false);
     try {
       await settingsApi.update(token, { payday_day, emergency_reserve });
       setUserSettings({ payday_day, emergency_reserve });
+      if (living_situation || monthly_income_estimate > 0 || financial_goal) {
+        await personalizationApi.updateProfile(token, {
+          living_situation: living_situation || "",
+          monthly_income_estimate: monthly_income_estimate || 0,
+          financial_goal: financial_goal || "",
+        }).catch(() => {});
+      }
       if (initialBalance > 0) {
         const { transaction } = await transactionsApi.create(token, {
           type: "income",
@@ -504,11 +524,67 @@ export default function LocApp() {
     setChatInput("");
     setChatLoading(true);
 
-    // 1. Tự động nhận diện thu/chi từ câu nói hoặc tin nhắn chat
+    // 1. Tự động nhận diện thu/chi hoặc đính chính/sửa đổi/hủy bỏ từ câu nói hoặc tin nhắn chat
     let autoRecorded = [];
+    let updatedAction = null;
     try {
-      const parseResult = await multimodalApi.parseText(token, text);
-      if (parseResult && Array.isArray(parseResult.transactions) && parseResult.transactions.length > 0) {
+      const lastTx = lastAutoRecordedTxRef.current || (transactions && transactions.length > 0 ? transactions[0] : null);
+      const parseResult = await multimodalApi.parseText(token, text, lastTx);
+
+      if (parseResult.action === "update" && parseResult.targetTransaction) {
+        const target = parseResult.targetTransaction;
+        try {
+          const payload = {
+            type: target.type || "expense",
+            category: target.category || "food",
+            amount: target.amount,
+            note: target.note,
+          };
+          const { transaction } = await transactionsApi.update(token, target.id, payload);
+          const updatedTx = { ...transaction, cat: transaction.category, amount: Number(transaction.amount) };
+
+          setTransactions((prev) => prev.map((t) => (t.id === target.id ? updatedTx : t)));
+          lastAutoRecordedTxRef.current = updatedTx;
+
+          updatedAction = {
+            type: "update",
+            tx: updatedTx,
+            oldAmount: target.oldAmount,
+            newAmount: target.amount,
+            note: target.note,
+          };
+
+          setToast({
+            message: `⚡ Đã cập nhật khoản "${target.note}" thành ${fmtVND(target.amount)} (thay vì ${fmtVND(target.oldAmount)})!`,
+            type: "success",
+            duration: 5000,
+          });
+        } catch (updateErr) {
+          console.error("Lỗi cập nhật giao dịch:", updateErr);
+        }
+      } else if (parseResult.action === "delete" && parseResult.targetTransaction) {
+        const target = parseResult.targetTransaction;
+        try {
+          await transactionsApi.remove(token, target.id);
+          setTransactions((prev) => prev.filter((t) => t.id !== target.id));
+          lastAutoRecordedTxRef.current = null;
+
+          updatedAction = {
+            type: "delete",
+            tx: target,
+            amount: target.amount,
+            note: target.note,
+          };
+
+          setToast({
+            message: `🗑️ Đã xóa khoản "${target.note}" (${fmtVND(target.amount)}) khỏi Sổ giao dịch.`,
+            type: "info",
+            duration: 5000,
+          });
+        } catch (delErr) {
+          console.error("Lỗi xóa giao dịch:", delErr);
+        }
+      } else if (parseResult && Array.isArray(parseResult.transactions) && parseResult.transactions.length > 0) {
         for (const item of parseResult.transactions) {
           try {
             const payload = {
@@ -519,7 +595,9 @@ export default function LocApp() {
               date: item.date || todayStr(),
             };
             const { transaction } = await transactionsApi.create(token, payload);
-            autoRecorded.push({ ...transaction, cat: transaction.category, amount: Number(transaction.amount) });
+            const recorded = { ...transaction, cat: transaction.category, amount: Number(transaction.amount) };
+            autoRecorded.push(recorded);
+            lastAutoRecordedTxRef.current = recorded;
           } catch (createErr) {
             console.error("Lỗi lưu giao dịch tự động:", createErr);
             const localFallback = {
@@ -532,6 +610,7 @@ export default function LocApp() {
               date: item.date || todayStr(),
             };
             autoRecorded.push(localFallback);
+            lastAutoRecordedTxRef.current = localFallback;
           }
         }
 
@@ -562,35 +641,21 @@ export default function LocApp() {
       role: "user",
       text,
       recordedTransactions: autoRecorded.length > 0 ? autoRecorded : undefined,
+      updatedAction: updatedAction || undefined,
     };
     const nextMessages = [...messages, userMsg];
     setMessages(nextMessages);
 
-    const topCats = Object.entries(stats.byCat)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 3)
-      .map(([id, val]) => `${catMeta(id).label}: ${fmtVND(val)}`)
-      .join(", ");
-
-    let systemPrompt = `Bạn là "Tuấn", Cố vấn Giáo dục Tài chính Cá nhân đồng hành (Peer-Mentor) theo phương pháp gợi mở Socratic dành cho sinh viên Việt Nam (Đề tài Nghiên cứu Khoa học).
-HÌNH TƯỢNG SƯ PHẠM & NGUYÊN TẮC SOCRATIC:
-1. KHÔNG GIẢI BÀI HỘ: Khi sinh viên hỏi nên chi tiêu thế nào hay có nên mua gì không, không lập sẵn kế hoạch hay phán xét, mà đặt câu hỏi gợi mở để người học tự rà soát chi phí Thiết yếu (Needs) vs Mong muốn (Wants).
-2. TIẾP CẬN 4 BẬC THANG NHẬN THỨC: Chẩn đoán (Diagnosis) -> Gợi ý phản tư (Reflection) -> Thử thách hành động (Action Challenge) -> Đúc kết bài học (Consolidation).
-3. ĐỒNG CẢM & NUÔI DƯỠNG TƯ DUY PHÁT TRIỂN: Luôn ghi nhận nỗ lực ghi chép của sinh viên trước khi chỉ ra các điểm cần tối ưu hóa. Tuyệt đối không rao giảng đạo đức.
-4. KIỂM SOÁT TẢI LƯỢNG NHẬN THỨC: Trả lời ngắn gọn dưới 150 từ, trình bày gãy gọn và kết thúc bằng DUY NHẤT 1 CÂU HỎI TRỌNG TÂM để người học tập trung phản tư.
-5. Tuyệt đối không phím mã cổ phiếu, crypto hay tư vấn vay nợ rủi ro.
-
-DỮ LIỆU TÀI CHÍNH THÁNG NÀY CỦA SINH VIÊN:
-- Thu nhập: ${fmtVND(stats.income)} | Chi tiêu: ${fmtVND(stats.expense)} | Số dư: ${fmtVND(stats.balance)}.
-- Thiết yếu (Needs): ${fmtVND(stats.needsExpense || 0)} (${stats.needsPercent || 0}%).
-- Mong muốn (Wants): ${fmtVND(stats.wantsExpense || 0)} (${stats.wantsPercent || 0}%).
-- Điểm kỷ luật: ${stats.disciplineScore || 80}/100.
-- Top danh mục chi: ${topCats || "chưa có"}. ${overBudgetCats.length ? "Đã vượt hạn mức ở: " + overBudgetCats.join(", ") + "." : "Ngân sách an toàn."}
-Hãy dùng dữ liệu này để đưa ra câu hỏi gợi mở hoặc lời khuyên sư phạm phù hợp.`;
-
-    if (autoRecorded.length > 0) {
+    // Backend tự tổng hợp toàn bộ hồ sơ cá nhân, năng lực tài chính, thói quen chi tiêu và trí nhớ dài hạn theo userId.
+    // Client chỉ gửi kèm thông báo hành động giao dịch vừa phát sinh (nếu có).
+    let actionContext = "";
+    if (updatedAction && updatedAction.type === "update") {
+      actionContext = `THÔNG BÁO TỰ ĐỘNG TỪ HỆ THỐNG: Người dùng vừa đính chính/sửa lại thông tin. Hệ thống đã CẬP NHẬT giao dịch "${updatedAction.note}" từ ${fmtVND(updatedAction.oldAmount)} thành ${fmtVND(updatedAction.newAmount)} (Hệ thống CHỈ tính đúng ${fmtVND(updatedAction.newAmount)}, tuyệt đối KHÔNG cộng dồn thành ${fmtVND(updatedAction.oldAmount + updatedAction.newAmount)}). Trong câu trả lời, hãy xác nhận rõ ràng, thân thiện với bạn ấy rằng bạn đã cập nhật lại đúng ${fmtVND(updatedAction.newAmount)} vào sổ rồi (nhấn mạnh là tổng chỉ tính đúng ${fmtVND(updatedAction.newAmount)} chứ không bị trừ ${fmtVND(updatedAction.oldAmount + updatedAction.newAmount)}), sau đó tiếp tục phản hồi hoặc gợi mở phù hợp.`;
+    } else if (updatedAction && updatedAction.type === "delete") {
+      actionContext = `THÔNG BÁO TỰ ĐỘNG TỪ HỆ THỐNG: Người dùng vừa yêu cầu hủy/xóa khoản "${updatedAction.note}" (${fmtVND(updatedAction.amount)}). Hệ thống đã XÓA hoàn toàn khoản này khỏi Sổ giao dịch và hoàn lại số dư. Hãy xác nhận bạn đã hủy khoản này giúp bạn ấy.`;
+    } else if (autoRecorded.length > 0) {
       const summaryList = autoRecorded.map(t => `${t.note}: ${fmtVND(t.amount)} (${t.type === "income" ? "Khoản thu" : "Khoản chi"})`).join(", ");
-      systemPrompt += `\n\nTHÔNG BÁO TỰ ĐỘNG TỪ HỆ THỐNG: Hệ thống vừa tự động ghi nhận ${autoRecorded.length} giao dịch sau vào Sổ giao dịch & Ngân sách của sinh viên: [${summaryList}]. Trong câu trả lời, hãy xác nhận bạn đã ghi chép lại các khoản này vào sổ chi tiêu, sau đó đưa ra lời khuyên hoặc câu hỏi gợi mở sư phạm phù hợp.`;
+      actionContext = `THÔNG BÁO TỰ ĐỘNG TỪ HỆ THỐNG: Hệ thống vừa tự động ghi nhận ${autoRecorded.length} giao dịch sau vào Sổ giao dịch & Ngân sách của người dùng: [${summaryList}]. Trong câu trả lời, hãy xác nhận bạn đã ghi chép lại các khoản này vào sổ chi tiêu, đối chiếu nhanh với hạn mức Safe-to-Spend/thói quen của bạn ấy, rồi đưa ra lời khuyên hoặc câu hỏi phù hợp.`;
     }
 
     let hasAddedBotMsg = false;
@@ -599,7 +664,7 @@ Hãy dùng dữ liệu này để đưa ra câu hỏi gợi mở hoặc lời kh
       // Dùng streaming để chữ hiển thị tức thì sau ~0.5s theo thời gian thực
       await chatApi.sendStream(
         token,
-        { messages: nextMessages, systemPrompt },
+        { messages: nextMessages, actionContext },
         (chunk, fullText) => {
           if (!hasAddedBotMsg) {
             hasAddedBotMsg = true;
@@ -618,7 +683,7 @@ Hãy dùng dữ liệu này để đưa ra câu hỏi gợi mở hoặc lời kh
       // Fallback gọi API thường nếu stream gặp trục trặc
       if (!hasAddedBotMsg) {
         try {
-          const data = await chatApi.send(token, { messages: nextMessages, systemPrompt });
+          const data = await chatApi.send(token, { messages: nextMessages, actionContext });
           const reply = data.reply || "Xin lỗi, mình chưa nhận được phản hồi rõ ràng. Bạn thử hỏi lại nhé.";
           setMessages((prev) => [...prev, { role: "assistant", text: reply }]);
         } catch (fallbackErr) {
@@ -693,7 +758,7 @@ Hãy dùng dữ liệu này để đưa ra câu hỏi gợi mở hoặc lời kh
             </div>
           </div>
           <button
-            onClick={() => setShowProfile(true)}
+            onClick={() => openProfileModal("account")}
             title="Hồ sơ cá nhân"
             className="btn-profile"
             style={{
@@ -765,7 +830,7 @@ Hãy dùng dữ liệu này để đưa ra câu hỏi gợi mở hoặc lời kh
                   onDelete={deleteTx}
                   onEdit={(tx) => setEditingTx(tx)}
                   onAdd={() => openAddModal("manual")}
-                  onOpenProfile={() => setShowProfile(true)}
+                  onOpenProfile={() => openProfileModal("account")}
                 />
               </div>
             )}
@@ -803,6 +868,7 @@ Hãy dùng dữ liệu này để đưa ra câu hỏi gợi mở hoặc lời kh
                 chatEndRef={chatEndRef}
                 user={user}
                 token={token}
+                onOpenPersonalization={() => openProfileModal("personalization")}
                 onClose={() => setTab(previousTab && previousTab !== "chat" ? previousTab : "home")}
               />
             )}
@@ -928,6 +994,7 @@ Hãy dùng dữ liệu này để đưa ra câu hỏi gợi mở hoặc lời kh
           <ProfileModal
             user={user}
             token={token}
+            initialTab={profileInitialTab}
             onClose={() => setShowProfile(false)}
             onLogout={logout}
             onUserUpdate={(updated) => updateUser?.(updated)}
@@ -2868,7 +2935,7 @@ function KnowledgeBaseModal({ token, onClose, onRefresh }) {
 }
 
 // ---------------- Chat ----------------
-function ChatTab({ messages, chatInput, setChatInput, chatLoading, sendChat, chatEndRef, user, token, onClose }) {
+function ChatTab({ messages, chatInput, setChatInput, chatLoading, sendChat, chatEndRef, user, token, onClose, onOpenPersonalization }) {
   const isAdmin = user?.role === "admin";
   const [showKBModal, setShowKBModal] = useState(false);
   const [kbCount, setKbCount] = useState(4);
@@ -2914,6 +2981,20 @@ function ChatTab({ messages, chatInput, setChatInput, chatLoading, sendChat, cha
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+          {onOpenPersonalization && (
+            <button
+              onClick={onOpenPersonalization}
+              title="Cài đặt hồ sơ & trí nhớ cá nhân hóa AI"
+              style={{
+                display: "flex", alignItems: "center", gap: 4, padding: "5px 9px",
+                borderRadius: 8, border: `1px solid ${T.gold}88`, background: "rgba(217,164,65,0.12)",
+                color: T.goldDark, fontSize: 11.5, fontWeight: 700, cursor: "pointer", flexShrink: 0,
+              }}
+            >
+              <Brain size={13} />
+              <span>Hồ sơ AI</span>
+            </button>
+          )}
           {isAdmin && (
             <button
               onClick={() => setShowKBModal(true)}
@@ -3110,6 +3191,57 @@ function ChatTab({ messages, chatInput, setChatInput, chatLoading, sendChat, cha
                 ))}
               </div>
             )}
+
+            {/* Thẻ đính chính / cập nhật lại giao dịch */}
+            {m.updatedAction && m.updatedAction.type === "update" && (
+              <div style={{
+                maxWidth: "82%",
+                padding: "8px 12px",
+                background: "#EFF6FF",
+                border: "1px solid #BFDBFE",
+                borderRadius: 12,
+                fontSize: 12,
+                color: "#1E40AF",
+                boxShadow: "0 2px 6px rgba(59,130,246,0.08)",
+                marginLeft: m.role === "assistant" ? 35 : 0,
+              }}>
+                <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 5, marginBottom: 4 }}>
+                  <RotateCcw size={14} color="#2563EB" />
+                  Đã cập nhật lại giao dịch:
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 2, fontSize: 11.5 }}>
+                  <span>• {m.updatedAction.note}</span>
+                  <span>
+                    <del style={{ color: "#9CA3AF", marginRight: 6 }}>{fmtVND(m.updatedAction.oldAmount)}</del>
+                    <strong style={{ color: "#1D4ED8" }}>➔ {fmtVND(m.updatedAction.newAmount)}</strong>
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Thẻ hủy / xóa giao dịch */}
+            {m.updatedAction && m.updatedAction.type === "delete" && (
+              <div style={{
+                maxWidth: "82%",
+                padding: "8px 12px",
+                background: "#FEF2F2",
+                border: "1px solid #FECACA",
+                borderRadius: 12,
+                fontSize: 12,
+                color: "#991B1B",
+                boxShadow: "0 2px 6px rgba(239,68,68,0.08)",
+                marginLeft: m.role === "assistant" ? 35 : 0,
+              }}>
+                <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 5, marginBottom: 4 }}>
+                  <Trash2 size={14} color="#DC2626" />
+                  Đã hủy bỏ giao dịch:
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 2, fontSize: 11.5 }}>
+                  <span>• {m.updatedAction.note}</span>
+                  <strong style={{ color: "#DC2626" }}>-{fmtVND(m.updatedAction.amount)}</strong>
+                </div>
+              </div>
+            )}
           </div>
         ))}
         {chatLoading && (
@@ -3251,7 +3383,22 @@ function AddTxModal({ form, setForm, onClose, onSubmit, token, onSaveMultiple, s
       setAiError("");
 
       try {
-        const result = await multimodalApi.parseText(token, text);
+        const result = await multimodalApi.parseText(token, text, transactions?.[0]);
+        if (result.action === "update" && result.targetTransaction) {
+          const target = result.targetTransaction;
+          const payload = {
+            type: target.type || "expense",
+            category: target.category || "food",
+            amount: target.amount,
+            note: target.note,
+          };
+          const { transaction } = await transactionsApi.update(token, target.id, payload);
+          const updatedTx = { ...transaction, cat: transaction.category, amount: Number(transaction.amount) };
+          setTransactions((prev) => prev.map((t) => (t.id === target.id ? updatedTx : t)));
+          setVoiceSuccessTx(updatedTx);
+          setVoiceStatus("done");
+          return;
+        }
         if (!result.transactions || result.transactions.length === 0) {
           setAiError("Không nhận diện được số tiền hoặc danh mục. Bạn thử nói lại nhé (VD: 'ăn sáng 50k').");
           setVoiceStatus("error");
@@ -3480,7 +3627,13 @@ function AddTxModal({ form, setForm, onClose, onSubmit, token, onSaveMultiple, s
       } else {
         const text = inputTab === "voice" ? voiceTranscript || nlText : nlText;
         if (!text.trim()) { setAiError("Vui lòng nhập câu lệnh."); setAiLoading(false); return; }
-        result = await multimodalApi.parseText(token, text);
+        result = await multimodalApi.parseText(token, text, transactions?.[0]);
+      }
+
+      if (result.action === "update" && result.targetTransaction) {
+        setAiResult(result);
+        setEditableTxs([result.targetTransaction].map((t, i) => ({ ...t, _id: i })));
+        return;
       }
 
       if (!result.transactions || result.transactions.length === 0) {

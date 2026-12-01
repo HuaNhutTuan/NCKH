@@ -58,17 +58,17 @@ export const budgetsApi = {
 };
 
 export const chatApi = {
-  send: (token, { messages, systemPrompt }) =>
-    request("/chat", { method: "POST", token, body: { messages, systemPrompt } }),
+  send: (token, { messages, systemPrompt, actionContext }) =>
+    request("/chat", { method: "POST", token, body: { messages, systemPrompt, actionContext } }),
 
-  sendStream: async (token, { messages, systemPrompt }, onChunk) => {
+  sendStream: async (token, { messages, systemPrompt, actionContext }, onChunk) => {
     const res = await fetch(`${API_BASE}/chat/stream`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify({ messages, systemPrompt }),
+      body: JSON.stringify({ messages, systemPrompt, actionContext }),
     });
 
     if (!res.ok) {
@@ -118,9 +118,9 @@ export const chatApi = {
 };
 
 export const multimodalApi = {
-  // Phân tích câu lệnh văn bản tự nhiên / voice transcript
-  parseText: (token, text) =>
-    request("/multimodal/text", { method: "POST", token, body: { text } }),
+  // Phân tích câu lệnh văn bản tự nhiên / voice transcript kèm ngữ cảnh giao dịch gần nhất
+  parseText: (token, text, lastTransaction = null) =>
+    request("/multimodal/text", { method: "POST", token, body: { text, lastTransaction } }),
 
   // Phân tích hình ảnh hóa đơn / ảnh chuyển khoản (dùng FormData)
   parseImage: async (token, file) => {
@@ -141,6 +141,18 @@ export const settingsApi = {
   get: (token) => request("/settings", { token }),
   update: (token, settings) =>
     request("/settings", { method: "PUT", token, body: settings }),
+};
+
+export const personalizationApi = {
+  get: (token) => request("/personalization", { token }),
+  updateProfile: (token, profile) =>
+    request("/personalization/profile", { method: "PUT", token, body: profile }),
+  addMemory: (token, { category, fact }) =>
+    request("/personalization/memories", { method: "POST", token, body: { category, fact } }),
+  deleteMemory: (token, id) =>
+    request(`/personalization/memories/${id}`, { method: "DELETE", token }),
+  clearMemories: (token) =>
+    request("/personalization/memories", { method: "DELETE", token }),
 };
 
 export const knowledgeApi = {

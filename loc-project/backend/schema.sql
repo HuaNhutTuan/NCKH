@@ -53,6 +53,36 @@ CREATE TABLE IF NOT EXISTS user_settings (
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
+-- Hồ sơ cá nhân hóa tài chính & phong cách đồng hành AI
+CREATE TABLE IF NOT EXISTS user_profiles (
+  user_id                 INT PRIMARY KEY,
+  occupation              VARCHAR(100) DEFAULT '',
+  living_situation        VARCHAR(100) DEFAULT '',
+  income_source           VARCHAR(150) DEFAULT '',
+  monthly_income_estimate DECIMAL(14,2) DEFAULT 0,
+  financial_goal          VARCHAR(255) DEFAULT '',
+  saving_target_amount    DECIMAL(14,2) DEFAULT 0,
+  risk_tolerance          ENUM('conservative', 'balanced', 'flexible') DEFAULT 'balanced',
+  spending_habits_note    TEXT,
+  communication_style     ENUM('socratic', 'gentle', 'direct') DEFAULT 'socratic',
+  updated_at              TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+-- Bộ nhớ dài hạn của AI về người dùng (tự trích xuất từ chat hoặc người dùng tự thêm)
+CREATE TABLE IF NOT EXISTS user_memories (
+  id          INT AUTO_INCREMENT PRIMARY KEY,
+  user_id     INT NOT NULL,
+  category    ENUM('financial_capacity', 'habit', 'goal', 'preference', 'context') NOT NULL DEFAULT 'context',
+  fact        VARCHAR(500) NOT NULL,
+  source      ENUM('auto', 'manual') NOT NULL DEFAULT 'auto',
+  confidence  TINYINT UNSIGNED DEFAULT 80,
+  created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  INDEX idx_user_mem (user_id, updated_at)
+) ENGINE=InnoDB;
+
 -- Cơ sở tri thức AI (Knowledge Base & FAQ cho Chatbot)
 CREATE TABLE IF NOT EXISTS knowledge_base (
   id          INT AUTO_INCREMENT PRIMARY KEY,

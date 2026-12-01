@@ -1,5 +1,6 @@
 const express = require("express");
 const multer = require("multer");
+const pool = require("../db");
 const { requireAuth } = require("../middleware/auth");
 
 const router = express.Router();
@@ -24,6 +25,7 @@ Hôm nay là ${TODAY()}.
 
 SCHEMA (trả về JSON thuần, KHÔNG bọc trong markdown code block):
 {
+  "action": "create" | "update" | "delete" | "none",
   "transactions": [
     {
       "type": "expense" | "income",
@@ -33,6 +35,11 @@ SCHEMA (trả về JSON thuần, KHÔNG bọc trong markdown code block):
       "date": "<YYYY-MM-DD, mặc định hôm nay nếu không rõ>"
     }
   ],
+  "updateInfo": {
+    "newAmount": <số tiền mới nếu là đính chính/sửa đổi, số nguyên>,
+    "newNote": "<tên hoặc mô tả mới nếu có>",
+    "newCategory": "<danh mục mới nếu có>"
+  },
   "groupExpense": {
     "detected": true | false,
     "totalAmount": <tổng số tiền>,
@@ -42,6 +49,21 @@ SCHEMA (trả về JSON thuần, KHÔNG bọc trong markdown code block):
   "confidence": "high" | "medium" | "low",
   "rawSummary": "<tóm tắt ngắn bằng tiếng Việt những gì bạn tìm thấy>"
 }
+
+QUY TẮC BẮT BUỘC VỀ HÀNH ĐỘNG (action):
+1. "update" (Đính chính / sửa đổi giao dịch trước đó):
+   - Khi người dùng nhận ra mình nhầm/lộn và sửa lại: "lộn 20k", "nhầm 20k", "sửa lại 20k", "20k mới đúng", "ý là 20k", "không phải 10k mà là 20k", "20k chứ không phải 10k", "lộn cafe 25k"...
+   - Trả về action = "update", updateInfo chứa newAmount (VD: 20000), transactions để mảng rỗng [].
+   - TUYỆT ĐỐI KHÔNG trả về action = "create" để tránh tính cộng dồn hai lần số tiền.
+2. "delete" (Hủy / xóa giao dịch vừa tạo):
+   - Khi người dùng yêu cầu hủy hoặc xóa: "hủy đi", "xóa đi", "nhầm rồi xóa đi", "lộn rồi đừng ghi", "thôi không tính nữa"...
+   - Trả về action = "delete", transactions để mảng rỗng [].
+3. "none" (Câu hỏi, câu giải thích, ví dụ giả định, trò chuyện thông thường):
+   - Khi người dùng nói câu ví dụ ("ví dụ mình nhắn ăn sáng 10k"), câu giải thích quy tắc ("thì nó cập nhật 20k chứ k phải trừ 30k á nha"), câu hỏi thắc mắc ("tại sao lại trừ 30k vậy?")...
+   - Trả về action = "none", transactions để mảng rỗng [].
+4. "create" (Ghi nhận giao dịch mới):
+   - Khi người dùng thực sự thông báo khoản thu hoặc chi tiêu mới: "ăn sáng 10k", "uống cafe 25k", "mẹ cho 500k"...
+   - Trả về action = "create" và mảng transactions chứa giao dịch mới.
 
 QUY TẮC BẮT BUỘC VỀ THU NHẬP (income) VÀ CHI TIÊU (expense):
 1. THU NHẬP (income) - Mọi trường hợp tiền vào ví/tài khoản người dùng:
@@ -113,6 +135,10 @@ function parseGeminiJson(text) {
   const cleaned = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```\s*$/, "").trim();
   const parsed = JSON.parse(cleaned);
 
+  const action = ["create", "update", "delete", "none"].includes(parsed.action)
+    ? parsed.action
+    : (Array.isArray(parsed.transactions) && parsed.transactions.length > 0 ? "create" : "none");
+
   // Validate và làm sạch dữ liệu
   const validCategories = [
     "food", "transport", "study", "entertainment", "housing",
@@ -132,7 +158,9 @@ function parseGeminiJson(text) {
   const groupExpense = parsed.groupExpense || { detected: false, totalAmount: 0, suggestedPeople: 0, reason: "" };
 
   return {
-    transactions,
+    action,
+    transactions: action === "create" ? transactions : [],
+    updateInfo: parsed.updateInfo || null,
     groupExpense,
     confidence: parsed.confidence || "medium",
     rawSummary: String(parsed.rawSummary || ""),
@@ -226,13 +254,112 @@ function parseSingleClause(clause) {
   return { type, category, amount, note: cleanNote, date: TODAY() };
 }
 
-function tryFastParseVietnamese(rawText) {
-  const text = rawText.trim().toLowerCase();
-  if (/(cùng|chia|mấy đứa|mỗi người)/i.test(text)) {
+function tryFastParseVietnamese(rawText, targetTx = null) {
+  const text = rawText.trim();
+  const lower = text.toLowerCase();
+
+  // 1. Kiểm tra câu ví dụ, giả định, câu hỏi giải thích, phản hồi quy tắc (KHÔNG PHẢI GIAO DỊCH)
+  if (
+    /^(?:ví\s*dụ|giả\s*sử|thử\s*ví\s*dụ|thử\s*nhắn|nếu\s*giả\s*sử)(?:\s|$|[.,:;!?])/i.test(lower) ||
+    /(?:chứ\s+(?:không|k|ko)\s+phải\s+trừ|sao\s+lại\s+trừ|tại\s+sao.*trừ|thì\s+nó\s+(?:phải\s+)?cập\s*nhật|tính\s+cả\s+hai|cộng\s+dồn)/i.test(lower)
+  ) {
+    return {
+      action: "none",
+      transactions: [],
+      confidence: "high",
+      rawSummary: "Tin nhắn hội thoại thông thường (không phát sinh giao dịch)",
+    };
+  }
+
+  // 2. Kiểm tra yêu cầu hủy / xóa giao dịch vừa tạo
+  const isDelete = /(?:(?:lộn|nhầm)\s+(?:rồi\s+)?(?:xóa|xoá|hủy)\s*đi|(?:hủy|xoá|xóa)\s+(?:đi|khoản|giao\s*dịch|giúp|nha|nhé|bỏ)|(?:lộn|nhầm)\s+(?:rồi\s+)?đừng\s+(?:ghi|lưu|tính)|(?:thôi\s+)?đừng\s+(?:ghi|lưu|tính)|thôi\s+bỏ\s+qua)/i.test(lower);
+  if (isDelete && targetTx) {
+    return {
+      action: "delete",
+      transactions: [],
+      targetTransaction: targetTx,
+      confidence: "high",
+      rawSummary: `Đã hủy/xóa khoản "${targetTx.note}" (${Number(targetTx.amount).toLocaleString("vi-VN")} đ)`,
+    };
+  }
+
+  // 3. Kiểm tra yêu cầu đính chính / sửa đổi (Correction / Update)
+  const isCorrection = /(?:^|\b)(?:lộn|nhầm|sửa|chỉnh|đổi|thay|mới\s+đúng|mới\s+chuẩn|ý\s+(?:mình|em|là)|à\s+(?:không|quên|nhầm|lộn)?|chứ\s+(?:không|k|ko)\s+phải|không\s+phải.*mà\s+là)/i.test(lower);
+
+  if (isCorrection) {
+    let newAmount = 0;
+    // Kiểm tra cấu trúc '20k chứ không phải 10k' hoặc 'không phải 10k mà là 20k'
+    const truocChuMatch = lower.match(/(.*?)\s+(?:chứ\s+(?:không|k|ko)\s+phải)/i);
+    const khongPhaiMaLaMatch = lower.match(/(?:không|k|ko)\s+phải\s+(.*?)\s+(?:mà|là)\s+(.*)/i);
+
+    if (khongPhaiMaLaMatch) {
+      newAmount = parseAmount(khongPhaiMaLaMatch[2]);
+    } else if (truocChuMatch) {
+      newAmount = parseAmount(truocChuMatch[1]);
+    } else {
+      newAmount = parseAmount(lower);
+    }
+
+    if (targetTx) {
+      if (newAmount === 0) newAmount = Number(targetTx.amount);
+
+      let cleanNote = lower
+        .replace(/(\d+[\d.,]*\s*(?:tr|triệu|k|nghìn|ngàn|đ|vnd|dong|đồng)?)/gi, "")
+        .replace(/(?:lộn|nhầm|sửa|chỉnh|đổi|thay|thành|lại|là|nha|nhé|á|ạ|ơi|rồi|mới\s+đúng|mới\s+chuẩn|ý\s+(?:mình|em|là)|à\s+(?:không|quên|nhầm|lộn)?|chứ\s+(?:không|k|ko)\s+phải.*|không\s+phải.*mà\s+là)/gi, "")
+        .trim();
+
+      let newNote = targetTx.note;
+      let newCategory = targetTx.category;
+
+      if (cleanNote && cleanNote.length >= 2) {
+        newNote = cleanNote.charAt(0).toUpperCase() + cleanNote.slice(1);
+        if (/(ăn|uống|cơm|bún|phở|bánh|sáng|trưa|tối|cafe|cà phê|trà sữa|lẩu|nướng|nước|bánh mì)/i.test(cleanNote)) newCategory = "food";
+        else if (/(xăng|xe|grab|be|gojek|gửi xe|vé xe|bus|xe buýt|bắt xe)/i.test(cleanNote)) newCategory = "transport";
+        else if (/(sách|vở|học|học phí|tài liệu|in ấn|photo|bút)/i.test(cleanNote)) newCategory = "study";
+        else if (/(phim|game|chơi|du lịch|hát|karaoke|vé xem|billiards|net)/i.test(cleanNote)) newCategory = "entertainment";
+        else if (/(phòng|trọ|nhà|tiền phòng|tiền nhà|điện|nước|mạng|wifi)/i.test(cleanNote)) newCategory = "housing";
+        else if (/(áo|quần|giày|dép|mua sắm|shopee|lazada|tiki|mỹ phẩm)/i.test(cleanNote)) newCategory = "shopping";
+        else if (/(thuốc|khám|bệnh|viện|bác sĩ|nha khoa)/i.test(cleanNote)) newCategory = "health";
+      }
+
+      return {
+        action: "update",
+        transactions: [],
+        targetTransaction: {
+          id: targetTx.id,
+          amount: newAmount,
+          oldAmount: Number(targetTx.amount),
+          note: newNote,
+          category: newCategory,
+          type: targetTx.type || "expense",
+        },
+        confidence: "high",
+        rawSummary: `Cập nhật "${newNote}" từ ${Number(targetTx.amount).toLocaleString("vi-VN")} đ thành ${newAmount.toLocaleString("vi-VN")} đ`,
+      };
+    } else if (newAmount > 0) {
+      return {
+        action: "create",
+        transactions: [
+          {
+            type: "expense",
+            category: "food",
+            amount: newAmount,
+            note: "Chi tiêu",
+            date: TODAY(),
+          },
+        ],
+        confidence: "medium",
+        rawSummary: `Chi tiêu: ${newAmount.toLocaleString("vi-VN")} đ`,
+      };
+    }
+  }
+
+  // 4. Nếu có từ khóa chia tiền/nhóm thì để Gemini xử lý
+  if (/(cùng|chia|mấy đứa|mỗi người)/i.test(lower)) {
     return null;
   }
 
-  // Tách câu thành các mệnh đề nếu có nhiều khoản: "ăn sáng 25k, uống nước 30k"
+  // 5. Tách câu thành các mệnh đề nếu có nhiều khoản: "ăn sáng 25k, uống nước 30k"
   const clauses = rawText.split(/[,;\n+]|\s+và\s+/i).map(c => c.trim()).filter(Boolean);
   const foundTxs = [];
 
@@ -244,6 +371,7 @@ function tryFastParseVietnamese(rawText) {
   if (foundTxs.length === 0) return null;
 
   return {
+    action: "create",
     transactions: foundTxs,
     groupExpense: {
       detected: false,
@@ -259,13 +387,25 @@ function tryFastParseVietnamese(rawText) {
 // ─── POST /api/multimodal/text ────────────────────────────────────────────────
 router.post("/text", async (req, res) => {
   try {
-    const { text } = req.body;
+    const { text, lastTransaction } = req.body;
     if (!text || typeof text !== "string" || !text.trim()) {
       return res.status(400).json({ error: "Vui lòng cung cấp câu lệnh văn bản." });
     }
 
-    // Thử phân tích nhanh với các câu lệnh tiếng Việt chuẩn (phản hồi tức thì)
-    const fastResult = tryFastParseVietnamese(text);
+    // Lấy thông tin giao dịch gần nhất nếu client không gửi kèm
+    let targetTx = lastTransaction;
+    if (!targetTx && req.userId) {
+      const [rows] = await pool.query(
+        "SELECT id, type, category, amount, note, DATE_FORMAT(tx_date, '%Y-%m-%d') AS date FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+        [req.userId]
+      );
+      if (rows.length > 0) {
+        targetTx = { ...rows[0], amount: Number(rows[0].amount) };
+      }
+    }
+
+    // 1. Thử phân tích nhanh với các câu lệnh tiếng Việt chuẩn (phản hồi tức thì)
+    const fastResult = tryFastParseVietnamese(text, targetTx);
     if (fastResult) {
       return res.json(fastResult);
     }
@@ -275,15 +415,38 @@ router.post("/text", async (req, res) => {
       return res.status(400).json({ error: "Chưa cấu hình GEMINI_API_KEY." });
     }
 
+    let promptContext = `Phân tích câu lệnh tài chính sau: "${text.trim()}"`;
+    if (targetTx) {
+      promptContext += `\nGiao dịch gần nhất trước đó của người dùng: [ID: ${targetTx.id}, Tên: "${targetTx.note}", Số tiền: ${targetTx.amount} đ, Loại: ${targetTx.type}, Danh mục: ${targetTx.category}]. Nếu câu lệnh là đính chính/sửa lại khoản này, hãy trả về action="update".`;
+    }
+
     const contents = [
       {
         role: "user",
-        parts: [{ text: `Phân tích câu lệnh tài chính sau: "${text.trim()}"` }],
+        parts: [{ text: promptContext }],
       },
     ];
 
     const { text: geminiText } = await callGemini(apiKey, contents);
     const result = parseGeminiJson(geminiText);
+
+    if (result.action === "update" && targetTx) {
+      const newAmount = result.updateInfo?.newAmount ? Number(result.updateInfo.newAmount) : targetTx.amount;
+      const newNote = result.updateInfo?.newNote || targetTx.note;
+      const newCategory = result.updateInfo?.newCategory || targetTx.category;
+      result.targetTransaction = {
+        id: targetTx.id,
+        amount: newAmount,
+        oldAmount: Number(targetTx.amount),
+        note: newNote,
+        category: newCategory,
+        type: targetTx.type,
+      };
+      result.rawSummary = `Cập nhật "${newNote}" từ ${Number(targetTx.amount).toLocaleString("vi-VN")} đ thành ${newAmount.toLocaleString("vi-VN")} đ`;
+    } else if (result.action === "delete" && targetTx) {
+      result.targetTransaction = targetTx;
+      result.rawSummary = `Đã hủy/xóa khoản "${targetTx.note}" (${Number(targetTx.amount).toLocaleString("vi-VN")} đ)`;
+    }
 
     res.json(result);
   } catch (err) {

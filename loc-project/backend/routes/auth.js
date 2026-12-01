@@ -418,6 +418,12 @@ const handleClearData = async (req, res) => {
     try {
       await connection.query("DELETE FROM user_settings WHERE user_id = ?", [req.userId]);
     } catch (_) {}
+    try {
+      await connection.query("DELETE FROM user_profiles WHERE user_id = ?", [req.userId]);
+    } catch (_) {}
+    try {
+      await connection.query("DELETE FROM user_memories WHERE user_id = ?", [req.userId]);
+    } catch (_) {}
     await connection.commit();
     res.json({ message: "Đã xóa toàn bộ dữ liệu thành công." });
   } catch (err) {

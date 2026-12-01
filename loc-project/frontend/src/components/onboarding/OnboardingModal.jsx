@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Wallet, Calendar, ShieldCheck, Sparkles, ChevronRight, CheckCircle2 } from "lucide-react";
+import { Wallet, Calendar, ShieldCheck, Sparkles, ChevronRight, CheckCircle2, UserCheck } from "lucide-react";
 import { formatThousands, parseThousands, handleNumericChange } from "../../utils/format";
 
 export default function OnboardingModal({ isOpen, onClose, onComplete }) {
@@ -7,6 +7,9 @@ export default function OnboardingModal({ isOpen, onClose, onComplete }) {
   const [initialBalance, setInitialBalance] = useState("");
   const [payday, setPayday] = useState(1);
   const [emergencyReserve, setEmergencyReserve] = useState("");
+  const [livingSituation, setLivingSituation] = useState("");
+  const [monthlyIncomeEstimate, setMonthlyIncomeEstimate] = useState("");
+  const [financialGoal, setFinancialGoal] = useState("");
 
   if (!isOpen) return null;
 
@@ -17,6 +20,9 @@ export default function OnboardingModal({ isOpen, onClose, onComplete }) {
       initialBalance: parseThousands(initialBalance) || 0,
       payday_day: parseInt(payday) || 1,
       emergency_reserve: parseThousands(emergencyReserve) || 0,
+      living_situation: livingSituation,
+      monthly_income_estimate: parseThousands(monthlyIncomeEstimate) || 0,
+      financial_goal: financialGoal,
     });
   }
 
@@ -75,7 +81,7 @@ export default function OnboardingModal({ isOpen, onClose, onComplete }) {
 
         {/* Step indicators */}
         <div style={{ display: "flex", gap: 6, marginBottom: 20 }}>
-          {[1, 2, 3].map((s) => (
+          {[1, 2, 3, 4].map((s) => (
             <div
               key={s}
               style={{
@@ -287,6 +293,122 @@ export default function OnboardingModal({ isOpen, onClose, onComplete }) {
             <div style={{ display: "flex", gap: 8 }}>
               <button
                 onClick={() => setStep(2)}
+                style={{
+                  flex: 1,
+                  background: "#FBFAF4",
+                  border: "1px solid #D9D3C1",
+                  borderRadius: 10,
+                  padding: "11px 0",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  color: "#5B6660",
+                  cursor: "pointer",
+                }}
+              >
+                Quay lại
+              </button>
+              <button
+                onClick={() => setStep(4)}
+                style={{
+                  flex: 1.8,
+                  background: "#1F6F63",
+                  color: "#fff",
+                  border: "none",
+                  borderRadius: 10,
+                  padding: "11px 0",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 6,
+                }}
+              >
+                Tiếp theo <ChevronRight size={16} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Step 4: Personalization for AI */}
+        {step === 4 && (
+          <div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+              <UserCheck size={18} color="#1F6F63" />
+              <span style={{ fontSize: 13, fontWeight: 700, color: "#20302C" }}>
+                Giúp Trợ lý AI Tuấn hiểu bạn hơn (tùy chọn):
+              </span>
+            </div>
+            <p style={{ fontSize: 11.5, color: "#5B6660", margin: "0 0 10px" }}>
+              Tuấn sẽ dựa vào đây để tư vấn sát với năng lực tài chính và thói quen của bạn.
+            </p>
+
+            <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginBottom: 10 }}>
+              {["Ở trọ tự lập", "Ở ký túc xá", "Ở cùng gia đình"].map((opt) => (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => setLivingSituation(opt)}
+                  style={{
+                    padding: "4px 9px",
+                    borderRadius: 12,
+                    border: `1px solid ${livingSituation === opt ? "#1F6F63" : "#D9D3C1"}`,
+                    background: livingSituation === opt ? "rgba(31,111,99,0.12)" : "#FBFAF4",
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: livingSituation === opt ? "#123F38" : "#5B6660",
+                    cursor: "pointer",
+                  }}
+                >
+                  {opt}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ position: "relative", marginBottom: 10 }}>
+              <input
+                type="text"
+                inputMode="numeric"
+                placeholder="Thu nhập / chu cấp hàng tháng (VD: 3.500.000)"
+                value={monthlyIncomeEstimate}
+                onChange={(e) => handleNumericChange(e, (v) => setMonthlyIncomeEstimate(v))}
+                style={{
+                  width: "100%",
+                  padding: "10px 12px",
+                  paddingRight: 28,
+                  borderRadius: 10,
+                  border: "1px solid #D9D3C1",
+                  fontSize: 13,
+                  backgroundColor: "#FBFAF4",
+                  color: "#20302C",
+                  boxSizing: "border-box",
+                }}
+              />
+              <span style={{ position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)", fontSize: 12, color: "#5B6660" }}>đ</span>
+            </div>
+
+            <input
+              type="text"
+              placeholder="Mục tiêu tài chính (VD: Tiết kiệm mua laptop, không âm cuối tháng)"
+              value={financialGoal}
+              onChange={(e) => setFinancialGoal(e.target.value)}
+              style={{
+                width: "100%",
+                padding: "10px 12px",
+                borderRadius: 10,
+                border: "1px solid #D9D3C1",
+                fontSize: 12.5,
+                backgroundColor: "#FBFAF4",
+                color: "#20302C",
+                boxSizing: "border-box",
+                marginBottom: 16,
+              }}
+            />
+
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                onClick={() => setStep(3)}
                 style={{
                   flex: 1,
                   background: "#FBFAF4",
