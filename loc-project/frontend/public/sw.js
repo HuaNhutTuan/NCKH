@@ -90,6 +90,23 @@ self.addEventListener("message", (event) => {
     return;
   }
 
+  if (msg.type === "SHOW_BUDGET_ALERT") {
+    const title = msg.title || "Cảnh báo ngân sách EduFin";
+    const body = msg.body || "";
+    const tag = msg.tag || `edufin-budget-alert-${Date.now()}`;
+    event.waitUntil(
+      self.registration.showNotification(title, {
+        body,
+        icon: "/tuan_avatar.jpg",
+        badge: "/tuan_avatar.jpg",
+        tag,
+        renotify: false,
+        data: { url: "/" },
+      })
+    );
+    return;
+  }
+
   if (msg.type === "SCHEDULE_REMINDERS") {
     clearAllTimers();
     const { items = [] } = msg;

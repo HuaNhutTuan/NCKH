@@ -38,6 +38,14 @@ import {
   computeLoggingStreak,
   getAvailableWeeks,
 } from "./utils/weeklyReport";
+import {
+  computeBudgetThresholds,
+  evaluateAndDeduplicateAlerts,
+  dispatchBudgetAlertNotification,
+  getThresholdVisual,
+  isBudgetAlertEnabled,
+  setBudgetAlertEnabled,
+} from "./utils/budgetThresholdEngine";
 import { formatThousands, parseThousands, handleNumericChange } from "./utils/format";
 import {
   registerServiceWorker,
@@ -217,6 +225,7 @@ export default function LocApp() {
   const [weeklyReportRecords, setWeeklyReportRecords] = useState({});
   const [virtualDeductions, setVirtualDeductions] = useState([]);
   const [recurringAiState, setRecurringAiState] = useState(null);
+  const [budgetAlertEnabled, setBudgetAlertEnabledState] = useState(() => isBudgetAlertEnabled(user?.id));
   const [weeklyFocusOpen, setWeeklyFocusOpen] = useState(false);
   const [showSandbox, setShowSandbox] = useState(false);
   const homeTapRef = useRef({ count: 0, timer: null });
@@ -468,6 +477,28 @@ export default function LocApp() {
       isVirtualOverBudget,
     };
   }, [transactions, stats.balance, userSettings, virtualDeductions]);
+
+  // ---------- Multi-Tier Budget Threshold Engine (75% - 90% - 100%) ----------
+  const budgetThresholds = useMemo(
+    () =>
+      computeBudgetThresholds({
+        transactions,
+        budgets,
+        safeToSpend,
+        catMetaFn: catMeta,
+      }),
+    [transactions, budgets, safeToSpend]
+  );
+
+  useEffect(() => {
+    if (dataLoading || !budgetAlertEnabled) return;
+    const alerts = evaluateAndDeduplicateAlerts(user?.id, budgetThresholds);
+    if (alerts.length > 0) {
+      alerts.forEach((al) => {
+        dispatchBudgetAlertNotification(al);
+      });
+    }
+  }, [dataLoading, budgetAlertEnabled, budgetThresholds, user?.id]);
 
   // ---------- Báo cáo tóm tắt tuần (Pop-up Sáng Thứ Hai) ----------
   const currentWeekId = useMemo(() => getMondayOfWeek(getTodayVN()), []);
@@ -1064,6 +1095,7 @@ export default function LocApp() {
                 onOpenImage={() => openAddModal("image")}
                 transactions={transactions}
                 safeToSpend={safeToSpend}
+                budgetThresholds={budgetThresholds}
                 onOpenSettings={() => setShowSettings(true)}
                 onEditTx={(tx) => setEditingTx(tx)}
                 onDeleteTx={deleteTx}
@@ -1094,6 +1126,7 @@ export default function LocApp() {
                   userSettings={userSettings}
                   onUpdateSettings={updateSettings}
                   safeToSpend={safeToSpend}
+                  budgetThresholds={budgetThresholds}
                   token={token}
                   userId={user?.id}
                   transactions={transactions}
@@ -1226,6 +1259,7 @@ export default function LocApp() {
             token={token}
             onSaveMultiple={addMultipleTransactions}
             safeToSpend={safeToSpend}
+            budgetThresholds={budgetThresholds}
             initialTab={initialAddTab}
           />
         )}
@@ -1246,6 +1280,11 @@ export default function LocApp() {
           <SafeToSpendSettingsModal
             userSettings={userSettings}
             reminderSettings={reminderState?.settings}
+            budgetAlertEnabled={budgetAlertEnabled}
+            onToggleBudgetAlert={(nextVal) => {
+              setBudgetAlertEnabledState(nextVal);
+              setBudgetAlertEnabled(user?.id, nextVal);
+            }}
             onClose={() => setShowSettings(false)}
             onSave={updateSettings}
           />
@@ -1417,7 +1456,7 @@ export default function LocApp() {
 
 
 // ---------------- Home ----------------
-function HomeTab({ stats, pieData, overBudgetCats, onAdd, onOpenVoice, onOpenImage, transactions, safeToSpend, onOpenSettings, onEditTx, onDeleteTx }) {
+function HomeTab({ stats, pieData, overBudgetCats, onAdd, onOpenVoice, onOpenImage, transactions, safeToSpend, budgetThresholds, onOpenSettings, onEditTx, onDeleteTx }) {
   const recent = transactions.slice(0, 4);
 
   const [hideBalance, setHideBalance] = useState(() => {
@@ -1580,22 +1619,49 @@ function HomeTab({ stats, pieData, overBudgetCats, onAdd, onOpenVoice, onOpenIma
         </div>
 
         {/* Sub-Card: Hạn mức hôm nay (Safe-to-Spend) */}
+        {(() => {
+          const overallScope = budgetThresholds?.overall;
+          const overallVisual = getThresholdVisual(
+            overallScope?.usagePercent || 0,
+            overallScope?.overAmount || 0,
+            { onDarkCard: true }
+          );
+          const barColor =
+            overallVisual.tier >= 75
+              ? overallVisual.color
+              : safeToSpend?.percentSpent > 80
+              ? T.gold
+              : "#4C8C63";
+          return (
         <div style={{
           background: "rgba(0, 0, 0, 0.22)",
           borderRadius: 12,
           padding: "10px 12px",
-          border: `1px solid ${safeToSpend?.isOverBudget ? "rgba(224, 141, 122, 0.45)" : "rgba(255, 255, 255, 0.12)"}`,
+          border: `1px solid ${overallVisual.tier >= 100 || safeToSpend?.isOverBudget ? "rgba(220, 38, 38, 0.55)" : overallVisual.tier >= 90 ? "rgba(234, 88, 12, 0.5)" : "rgba(255, 255, 255, 0.12)"}`,
         }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6, gap: 6 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-              {safeToSpend?.isOverBudget ? (
-                <ShieldAlert size={15} color="#E08D7A" style={{ flexShrink: 0 }} />
+              {safeToSpend?.isOverBudget || overallVisual.tier >= 100 ? (
+                <ShieldAlert size={15} color="#FCA5A5" style={{ flexShrink: 0 }} />
               ) : (
-                <ShieldCheck size={15} color="#4C8C63" style={{ flexShrink: 0 }} />
+                <ShieldCheck size={15} color={overallVisual.tier >= 75 ? overallVisual.color : "#4C8C63"} style={{ flexShrink: 0 }} />
               )}
               <span style={{ fontSize: 11.5, opacity: 0.92, fontWeight: 600 }}>
                 {safeToSpend?.isOverBudget ? "Đã vượt hạn mức ngày:" : "Hạn mức hôm nay (Safe-to-Spend):"}
               </span>
+              {overallVisual.tier >= 75 && (
+                <span style={{
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  padding: "1px 6px",
+                  borderRadius: 8,
+                  background: overallVisual.color,
+                  color: "#FFFFFF",
+                  whiteSpace: "nowrap",
+                }}>
+                  {overallVisual.shortLabel}
+                </span>
+              )}
             </div>
             <span style={{
               fontSize: 14, fontWeight: 700, fontFamily: "'Space Grotesk',sans-serif",
@@ -1609,7 +1675,7 @@ function HomeTab({ stats, pieData, overBudgetCats, onAdd, onOpenVoice, onOpenIma
             <ProgressBar
               value={safeToSpend?.todayExpenses || 0}
               max={safeToSpend?.dailyLimit || 1}
-              color={safeToSpend?.percentSpent > 80 ? T.gold : "#4C8C63"}
+              color={barColor}
             />
           </div>
 
@@ -1624,6 +1690,8 @@ function HomeTab({ stats, pieData, overBudgetCats, onAdd, onOpenVoice, onOpenIma
             </div>
           )}
         </div>
+          );
+        })()}
       </div>
 
       {/* ── Quick Action Pills (2 nút rút gọn: Nói để ghi & Chụp ảnh hóa đơn) ── */}
@@ -2691,6 +2759,7 @@ function BudgetTab({
   userSettings,
   onUpdateSettings,
   safeToSpend,
+  budgetThresholds,
   token,
   userId,
   transactions,
@@ -2743,7 +2812,7 @@ function BudgetTab({
           Số tiền tối đa bạn được phép tiêu trong ngày hôm nay để không hết tiền trước kỳ nhận trợ cấp hoặc lương tiếp theo.
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 10, background: T.paper, borderRadius: 10, padding: "10px 12px", marginBottom: 12 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 10, background: T.paper, borderRadius: 10, padding: "10px 12px", marginBottom: 10 }}>
           <div>
             <div style={{ fontSize: 10.5, color: T.inkSoft }}>Hạn mức hôm nay</div>
             <div style={{ fontSize: 16, fontWeight: 700, color: safeToSpend?.isOverBudget ? T.brick : T.tealDark, fontFamily: "'Space Grotesk',sans-serif", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -2760,6 +2829,56 @@ function BudgetTab({
           </div>
         </div>
 
+        {/* Thanh tiến trình đa ngưỡng cho Ngân sách khả dụng tổng kỳ (75% / 90% / 100%) */}
+        {budgetThresholds?.overall && (() => {
+          const ov = budgetThresholds.overall;
+          const vis = ov.visual;
+          return (
+            <div style={{ background: T.paper, borderRadius: 10, padding: "9px 11px", marginBottom: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 5, gap: 6 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: T.ink }}>
+                  Mức dùng ngân sách kỳ này
+                </span>
+                <span style={{
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  padding: "2px 7px",
+                  borderRadius: 8,
+                  background: vis.badgeBg,
+                  color: vis.badgeText,
+                }}>
+                  {vis.label}
+                </span>
+              </div>
+              <ProgressBar value={ov.spent} max={ov.limit || 1} color={vis.color} />
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: T.inkSoft, marginTop: 4 }}>
+                <span>Đã chi: {fmtVND(ov.spent)}</span>
+                <span>Còn khả dụng: {fmtVND(ov.remaining)}</span>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Thẻ giải pháp phục hồi khi chạm 100% ngân sách */}
+        {(budgetThresholds?.overall?.usagePercent >= 100 || (budgetThresholds?.categories || []).some((c) => c.usagePercent >= 100)) && (
+          <div style={{
+            background: "#FEF2F2",
+            border: "1px solid rgba(220, 38, 38, 0.35)",
+            borderRadius: 11,
+            padding: "10px 12px",
+            marginBottom: 12,
+          }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: "#991B1B", display: "flex", alignItems: "center", gap: 5, marginBottom: 4 }}>
+              <AlertTriangle size={14} color="#DC2626" />
+              <span>Giải pháp phục hồi ngân sách</span>
+            </div>
+            <div style={{ fontSize: 11.5, color: "#7F1D1D", lineHeight: 1.45 }}>
+              • Đóng băng toàn bộ chi <strong>Mong muốn</strong> (trà sữa, mua sắm, giải trí) đến hết kỳ ({safeToSpend?.nextPaydayStr}).<br />
+              • Hoặc bấm <strong>Sửa</strong> để điều chỉnh lại hạn mức danh mục bên dưới.
+            </div>
+          </div>
+        )}
+
         <SafeToSpendForm userSettings={userSettings} onUpdateSettings={onUpdateSettings} />
       </div>
 
@@ -2770,14 +2889,30 @@ function BudgetTab({
         {[...cats, ...others].map((c) => {
           const spent = byCat[c.id] || 0;
           const limit = budgets[c.id] || 0;
-          const over = limit > 0 && spent > limit;
+          const pct = limit > 0 ? (spent / limit) * 100 : 0;
+          const overAmount = limit > 0 ? Math.max(0, spent - limit) : 0;
+          const catVisual = limit > 0 ? getThresholdVisual(pct, overAmount) : null;
           return (
-            <div key={c.id} style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 12, padding: "12px 14px" }}>
+            <div key={c.id} style={{ background: T.card, border: `1px solid ${catVisual && catVisual.tier >= 100 ? "rgba(220,38,38,0.45)" : T.border}`, borderRadius: 12, padding: "12px 14px" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
                 <IconBadge Icon={c.Icon} color={c.color} size={30} />
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.label}</div>
-                  <div style={{ fontSize: 11.5, color: over ? T.brick : T.inkSoft, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <span style={{ fontSize: 13, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.label}</span>
+                    {catVisual && catVisual.tier >= 75 && (
+                      <span style={{
+                        fontSize: 9.5,
+                        fontWeight: 700,
+                        padding: "1px 6px",
+                        borderRadius: 6,
+                        background: catVisual.badgeBg,
+                        color: catVisual.badgeText,
+                      }}>
+                        {catVisual.label}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: catVisual && catVisual.tier >= 90 ? catVisual.badgeText : T.inkSoft, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {fmtVND(spent)} / {limit > 0 ? fmtVND(limit) : "chưa đặt"}
                   </div>
                 </div>
@@ -2810,7 +2945,7 @@ function BudgetTab({
                   </button>
                 )}
               </div>
-              {limit > 0 && <ProgressBar value={spent} max={limit} color={c.color} />}
+              {limit > 0 && <ProgressBar value={spent} max={limit} color={catVisual ? catVisual.color : c.color} />}
             </div>
           );
         })}
@@ -3630,7 +3765,7 @@ function ChatTab({ messages, chatInput, setChatInput, chatLoading, sendChat, cha
 }
 
 // ---------------- Add transaction modal (4 tabs: manual / text / voice / image) ----------------
-function AddTxModal({ form, setForm, onClose, onSubmit, token, onSaveMultiple, safeToSpend, initialTab = "manual" }) {
+function AddTxModal({ form, setForm, onClose, onSubmit, token, onSaveMultiple, safeToSpend, budgetThresholds, initialTab = "manual" }) {
   const [inputTab, setInputTab] = useState(initialTab); // "manual" | "text" | "voice" | "image"
   const [showCatList, setShowCatList] = useState(false);
   const [catError, setCatError] = useState(false);
@@ -4307,8 +4442,34 @@ function AddTxModal({ form, setForm, onClose, onSubmit, token, onSaveMultiple, s
               <input
                 type="date" value={form.date}
                 onChange={(e) => setForm((f) => ({ ...f, date: e.target.value }))}
-                style={{ width: "100%", padding: "10px 12px", borderRadius: 10, border: `1px solid ${T.border}`, fontSize: 13, marginBottom: 14, background: T.card, color: T.ink }}
+                style={{ width: "100%", padding: "10px 12px", borderRadius: 10, border: `1px solid ${T.border}`, fontSize: 13, marginBottom: 12, background: T.card, color: T.ink }}
               />
+              {(() => {
+                if (form.type !== "expense" || form.nature !== "want") return null;
+                const overallPct = budgetThresholds?.overall?.usagePercent || 0;
+                const catScope = (budgetThresholds?.categories || []).find((c) => c.catId === form.cat);
+                const catPct = catScope?.usagePercent || 0;
+                if (overallPct < 90 && catPct < 90) return null;
+                return (
+                  <div style={{
+                    background: "rgba(234, 88, 12, 0.1)",
+                    border: "1px solid rgba(234, 88, 12, 0.35)",
+                    borderRadius: 9,
+                    padding: "8px 10px",
+                    marginBottom: 10,
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    color: "#9A3412",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    lineHeight: 1.4,
+                  }}>
+                    <AlertTriangle size={14} color="#EA580C" style={{ flexShrink: 0 }} />
+                    <span>Ngân sách đã chạm 90%, bạn chắc chắn muốn chi khoản Mong muốn này chứ?</span>
+                  </div>
+                );
+              })()}
               <button
                 onClick={handleManualSubmit}
                 style={{ width: "100%", background: T.gold, border: "none", borderRadius: 10, padding: "12px 0", fontWeight: 700, fontSize: 14, color: "#3A2A08", cursor: "pointer" }}
@@ -5038,7 +5199,7 @@ function SafeToSpendForm({ userSettings, onUpdateSettings }) {
 }
 
 // ── Cài đặt (Safe-to-Spend & Nhắc nhở ghi chép thông minh) ────────────────────
-function SafeToSpendSettingsModal({ userSettings, reminderSettings, onClose, onSave }) {
+function SafeToSpendSettingsModal({ userSettings, reminderSettings, budgetAlertEnabled = true, onToggleBudgetAlert, onClose, onSave }) {
   const [payday, setPayday] = useState(userSettings?.payday_day || 1);
   const [reserve, setReserve] = useState(formatThousands(userSettings?.emergency_reserve || 0));
 
@@ -5137,7 +5298,23 @@ function SafeToSpendSettingsModal({ userSettings, reminderSettings, onClose, onS
           </div>
 
           <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12, color: T.ink, marginBottom: 8, cursor: "pointer" }}>
-            <span>Bật thông báo Web Notification</span>
+            <span>Thông báo cảnh báo ngưỡng ngân sách (75%, 90%, 100%)</span>
+            <input
+              type="checkbox"
+              checked={budgetAlertEnabled}
+              onChange={async (e) => {
+                const checked = e.target.checked;
+                if (checked) {
+                  await requestNotificationPermission();
+                }
+                onToggleBudgetAlert?.(checked);
+              }}
+              style={{ accentColor: T.teal, width: 16, height: 16, cursor: "pointer", flexShrink: 0 }}
+            />
+          </label>
+
+          <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12, color: T.ink, marginBottom: 8, cursor: "pointer" }}>
+            <span>Bật thông báo Web Notification (nhắc ghi chép)</span>
             <input
               type="checkbox"
               checked={remEnabled}
