@@ -10,7 +10,11 @@ router.use(requireAuth); // mọi route bên dưới đều yêu cầu đăng nh
 router.get("/", async (req, res) => {
   try {
     const [rows] = await pool.query(
-      "SELECT id, type, category, amount, note, COALESCE(nature, 'need') AS nature, DATE_FORMAT(tx_date, '%Y-%m-%d') AS date FROM transactions WHERE user_id = ? ORDER BY tx_date DESC, id DESC",
+      `SELECT id, type, category, amount, note, COALESCE(nature, 'need') AS nature,
+              DATE_FORMAT(tx_date, '%Y-%m-%d') AS date,
+              DATE_FORMAT(tx_date, '%Y-%m-%d') AS transaction_date,
+              DATE_FORMAT(COALESCE(logged_date, DATE(CONVERT_TZ(created_at, '+00:00', '+07:00')), tx_date), '%Y-%m-%d') AS logged_date
+       FROM transactions WHERE user_id = ? ORDER BY tx_date DESC, id DESC`,
       [req.userId]
     );
     res.json({ transactions: rows });
@@ -23,7 +27,7 @@ router.get("/", async (req, res) => {
 // POST /api/transactions — thêm giao dịch mới
 router.post("/", async (req, res) => {
   try {
-    const { type, category, amount, note, date, nature } = req.body;
+    const { type, category, amount, note, date, transaction_date, nature } = req.body;
 
     if (!["income", "expense"].includes(type)) {
       return res.status(400).json({ error: "Loại giao dịch không hợp lệ." });
@@ -34,10 +38,13 @@ router.post("/", async (req, res) => {
       ? nature
       : (["entertainment", "shopping"].includes(category) ? "want" : "need");
 
-    // Chuẩn hóa ngày theo múi giờ Việt Nam (YYYY-MM-DD)
-    let txDate = date;
+    // Ngày thực tế ghi chép theo đồng hồ hệ thống (Việt Nam) - không cho phép người dùng chỉnh sửa
+    const loggedDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date());
+
+    // Chuẩn hóa transaction_date theo múi giờ Việt Nam (YYYY-MM-DD)
+    let txDate = transaction_date || date;
     if (!txDate) {
-      txDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date());
+      txDate = loggedDate;
     } else if (typeof txDate === "string" && txDate.includes("T")) {
       const d = new Date(txDate);
       if (!isNaN(d.getTime())) {
@@ -50,8 +57,8 @@ router.post("/", async (req, res) => {
     }
 
     const [result] = await pool.query(
-      "INSERT INTO transactions (user_id, type, category, amount, note, nature, tx_date) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      [req.userId, type, category, amount, note || "", txNature, txDate]
+      "INSERT INTO transactions (user_id, type, category, amount, note, nature, tx_date, logged_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      [req.userId, type, category, amount, note || "", txNature, txDate, loggedDate]
     );
 
     // Âm thầm ghi nhận thời điểm tạo giao dịch cho HabitSchedulerAI (không chặn response)
@@ -64,7 +71,17 @@ router.post("/", async (req, res) => {
     });
 
     res.status(201).json({
-      transaction: { id: result.insertId, type, category, amount: Number(amount), note: note || "", nature: txNature, date: txDate },
+      transaction: {
+        id: result.insertId,
+        type,
+        category,
+        amount: Number(amount),
+        note: note || "",
+        nature: txNature,
+        date: txDate,
+        transaction_date: txDate,
+        logged_date: loggedDate,
+      },
     });
   } catch (err) {
     console.error(err);
@@ -72,16 +89,16 @@ router.post("/", async (req, res) => {
   }
 });
 
-// PUT /api/transactions/:id — cập nhật giao dịch
+// PUT /api/transactions/:id — cập nhật giao dịch (không cho phép sửa logged_date)
 router.put("/:id", async (req, res) => {
   try {
-    const { type, category, amount, note, date, nature } = req.body;
+    const { type, category, amount, note, date, transaction_date, nature } = req.body;
 
     if (type && !["income", "expense"].includes(type)) {
       return res.status(400).json({ error: "Loại giao dịch không hợp lệ." });
     }
 
-    let txDate = date;
+    let txDate = transaction_date || date;
     if (txDate && typeof txDate === "string" && txDate.includes("T")) {
       const d = new Date(txDate);
       if (!isNaN(d.getTime())) {
@@ -95,7 +112,10 @@ router.put("/:id", async (req, res) => {
 
     // Kiểm tra giao dịch có thuộc về user không
     const [existing] = await pool.query(
-      "SELECT id, type, category, amount, note, nature, DATE_FORMAT(tx_date, '%Y-%m-%d') AS date FROM transactions WHERE id = ? AND user_id = ?",
+      `SELECT id, type, category, amount, note, nature,
+              DATE_FORMAT(tx_date, '%Y-%m-%d') AS date,
+              DATE_FORMAT(COALESCE(logged_date, DATE(CONVERT_TZ(created_at, '+00:00', '+07:00')), tx_date), '%Y-%m-%d') AS logged_date
+       FROM transactions WHERE id = ? AND user_id = ?`,
       [req.params.id, req.userId]
     );
 
@@ -125,6 +145,8 @@ router.put("/:id", async (req, res) => {
         note: updatedNote,
         nature: updatedNature,
         date: updatedDate,
+        transaction_date: updatedDate,
+        logged_date: current.logged_date,
       },
     });
   } catch (err) {

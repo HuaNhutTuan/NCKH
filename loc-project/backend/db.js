@@ -127,6 +127,11 @@ async function initDB() {
       await conn.query("ALTER TABLE transactions ADD COLUMN nature VARCHAR(10) DEFAULT 'need'");
     } catch (e) { /* Đã có cột */ }
 
+    // Bổ sung cột logged_date (ngày thực tế ghi chép theo đồng hồ hệ thống) tách biệt với tx_date (transaction_date)
+    try {
+      await conn.query("ALTER TABLE transactions ADD COLUMN logged_date DATE DEFAULT NULL");
+    } catch (e) { /* Đã có cột */ }
+
     // Bảng cơ sở tri thức dùng chung (Knowledge Base cho Chat Box AI)
     await conn.query(`
       CREATE TABLE IF NOT EXISTS knowledge_base (

@@ -24,14 +24,17 @@ import ProfileModal from "./components/ui/ProfileModal";
 import LearnTab from "./components/learn/LearnTab";
 import WeeklyReportContent from "./components/weekly/WeeklyReportContent";
 import WeeklyFocusModal from "./components/weekly/WeeklyFocusModal";
+import TesterSandbox from "./components/weekly/TesterSandbox";
 import {
   isMondayInVN,
   getLastCompletedWeekId,
   getMondayOfWeek,
   getTodayVN,
+  addDaysYMD,
   getLocalAck,
   setLocalAck,
   computeWeeklyReport,
+  computeLoggingStreak,
   getAvailableWeeks,
 } from "./utils/weeklyReport";
 import { formatThousands, parseThousands, handleNumericChange } from "./utils/format";
@@ -212,6 +215,8 @@ export default function LocApp() {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [weeklyReportRecords, setWeeklyReportRecords] = useState({});
   const [weeklyFocusOpen, setWeeklyFocusOpen] = useState(false);
+  const [showSandbox, setShowSandbox] = useState(false);
+  const homeTapRef = useRef({ count: 0, timer: null });
   const [toast, setToast] = useState(null);
   const [confirmModal, setConfirmModal] = useState({ isOpen: false, title: "", message: "", confirmText: "Đồng ý", onConfirm: null, isDanger: false });
 
@@ -236,7 +241,15 @@ export default function LocApp() {
               cleanDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(d);
             }
           }
-          return { ...t, cat: t.category, amount: Number(t.amount), nature: t.nature || (["entertainment", "shopping"].includes(t.category) ? "want" : "need"), date: cleanDate };
+          return {
+            ...t,
+            cat: t.category,
+            amount: Number(t.amount),
+            nature: t.nature || (["entertainment", "shopping"].includes(t.category) ? "want" : "need"),
+            date: cleanDate,
+            transaction_date: t.transaction_date || cleanDate,
+            logged_date: t.logged_date || cleanDate,
+          };
         });
         setTransactions(loadedTxs);
         setBudgets(budgetData.budgets);
@@ -432,11 +445,58 @@ export default function LocApp() {
   }, [transactions, stats.balance, userSettings]);
 
   // ---------- Báo cáo tóm tắt tuần (Pop-up Sáng Thứ Hai) ----------
+  const currentWeekId = useMemo(() => getMondayOfWeek(getTodayVN()), []);
+  const currentWeekReport = useMemo(
+    () => computeWeeklyReport(transactions, currentWeekId, catMeta, safeToSpend),
+    [transactions, currentWeekId, safeToSpend]
+  );
+  const loggingStreak = useMemo(() => computeLoggingStreak(transactions), [transactions]);
+
   const lastCompletedWeekId = useMemo(() => getLastCompletedWeekId(), []);
   const lastCompletedWeekReport = useMemo(
     () => computeWeeklyReport(transactions, lastCompletedWeekId, catMeta, safeToSpend),
     [transactions, lastCompletedWeekId, safeToSpend]
   );
+
+  function handleHomeSecretTap() {
+    if (tab !== "home") return;
+    const ref = homeTapRef.current;
+    ref.count += 1;
+    if (ref.timer) clearTimeout(ref.timer);
+    if (ref.count >= 10) {
+      ref.count = 0;
+      setShowSandbox(true);
+      return;
+    }
+    ref.timer = setTimeout(() => {
+      ref.count = 0;
+    }, 2500);
+  }
+
+  async function handleSimulateBackfillYesterday() {
+    const yesterdayYMD = addDaysYMD(getTodayVN(), -1);
+    const { transaction } = await transactionsApi.create(token, {
+      type: "expense",
+      category: "food",
+      amount: 45000,
+      nature: "need",
+      note: "[Sandbox] Ghi bù ăn sáng hôm qua",
+      date: yesterdayYMD,
+      transaction_date: yesterdayYMD,
+    });
+    const todayLog = getTodayVN();
+    setTransactions((prev) => [
+      {
+        ...transaction,
+        cat: transaction.category,
+        nature: transaction.nature || "need",
+        amount: Number(transaction.amount),
+        transaction_date: transaction.transaction_date || transaction.date,
+        logged_date: transaction.logged_date || todayLog,
+      },
+      ...prev,
+    ]);
+  }
 
   useEffect(() => {
     if (dataLoading || showOnboarding) return;
@@ -530,10 +590,19 @@ export default function LocApp() {
       nature: txNature,
       note: form.note || "(không ghi chú)",
       date: form.date,
+      transaction_date: form.date,
     };
     try {
       const { transaction } = await transactionsApi.create(token, payload);
-      setTransactions((prev) => [{ ...transaction, cat: transaction.category, nature: transaction.nature || txNature, amount: Number(transaction.amount) }, ...prev]);
+      const todayLog = getTodayVN();
+      setTransactions((prev) => [{
+        ...transaction,
+        cat: transaction.category,
+        nature: transaction.nature || txNature,
+        amount: Number(transaction.amount),
+        transaction_date: transaction.transaction_date || transaction.date,
+        logged_date: transaction.logged_date || todayLog,
+      }, ...prev]);
       setForm({ type: "expense", cat: "", nature: "need", amount: "", note: "", date: todayStr() });
       setShowAdd(false);
       // Auto-Stop: Lập tức hủy toàn bộ mốc nhắc nhở còn lại trong ngày khi đã ghi giao dịch
@@ -888,7 +957,10 @@ export default function LocApp() {
         {/* Header — Ngày & Người dùng */}
         {tab !== "chat" && (
           <div className="loc-shell-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: T.paper, flexShrink: 0 }}>
-          <div style={{ minWidth: 0, flex: 1, paddingRight: 8 }}>
+          <div
+            onClick={handleHomeSecretTap}
+            style={{ minWidth: 0, flex: 1, paddingRight: 8, cursor: tab === "home" ? "default" : undefined }}
+          >
             <div style={{ fontSize: 11, color: T.inkSoft, fontWeight: 500, letterSpacing: 0.3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Xin chào, {user?.name || "bạn"}</div>
             <div style={{ fontSize: 18, fontWeight: 700, fontFamily: "'Space Grotesk',sans-serif", color: T.tealDark, lineHeight: 1.2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {currentDateVN}
@@ -1176,6 +1248,16 @@ export default function LocApp() {
           userId={user?.id}
           cachedDbInsights={weeklyReportRecords?.[lastCompletedWeekId]?.insights}
           onAcknowledge={handleAcknowledgeWeeklyReport}
+        />
+
+        {/* Tester Sandbox (mở bằng 10 lần chạm Trang chủ) */}
+        <TesterSandbox
+          isOpen={showSandbox}
+          onClose={() => setShowSandbox(false)}
+          onSimulateBackfillYesterday={handleSimulateBackfillYesterday}
+          onPreviewMondayModal={() => setWeeklyFocusOpen(true)}
+          loggingStreak={loggingStreak}
+          currentWeekRecordedDays={currentWeekReport?.recordedDays || 0}
         />
 
         {/* ── Bong bóng chat Trợ lý Tuấn nổi ở góc dưới màn hình (ẩn khi đang ở tab Chat) ── */}
@@ -1705,30 +1787,45 @@ function TransactionsTab({
   weeklyReportRecords = {},
 }) {
   const availableWeeks = useMemo(() => getAvailableWeeks(transactions), [transactions]);
-  const [selectedWeekId, setSelectedWeekId] = useState(() => {
-    const currentMon = getMondayOfWeek(getTodayVN());
-    const hasCurrent = transactions.some((t) => {
-      const d = (t.date || "").split("T")[0];
-      return d && getMondayOfWeek(d) === currentMon;
-    });
-    if (hasCurrent || transactions.length === 0) return currentMon;
-    const latestDates = transactions
-      .map((t) => (t.date || "").split("T")[0])
-      .filter(Boolean)
-      .sort()
-      .reverse();
-    return latestDates[0] ? getMondayOfWeek(latestDates[0]) : currentMon;
-  });
+  const currentWeekId = useMemo(() => getMondayOfWeek(getTodayVN()), []);
+  const [selectedWeekId, setSelectedWeekId] = useState(() => getMondayOfWeek(getTodayVN()));
 
   const [showWeeklyReport, setShowWeeklyReport] = useState(true);
   const [walletFilter, setWalletFilter] = useState("all"); // "all" | "expense" | "income" | "need" | "want"
   const [searchQuery, setSearchQuery] = useState("");
   const [showHelp, setShowHelp] = useState(false);
   const weekStripRef = useRef(null);
+  const weekBtnRefs = useRef({});
 
-  function scrollWeekStrip(delta) {
-    if (weekStripRef.current) {
-      weekStripRef.current.scrollBy({ left: delta, behavior: "smooth" });
+  // Tự động cuộn thanh chọn tuần sát về phía bên phải khi mở Sổ giao dịch
+  useEffect(() => {
+    const el = weekStripRef.current;
+    if (!el) return;
+    requestAnimationFrame(() => {
+      el.scrollLeft = el.scrollWidth;
+    });
+  }, []);
+
+  // Cuộn nhẹ nút tuần đang chọn vào khung nhìn khi chuyển tuần
+  useEffect(() => {
+    const btn = weekBtnRefs.current[selectedWeekId];
+    if (btn && typeof btn.scrollIntoView === "function") {
+      btn.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+    }
+  }, [selectedWeekId]);
+
+  const selectedWeekIdx = useMemo(
+    () => availableWeeks.findIndex((w) => w.weekId === selectedWeekId),
+    [availableWeeks, selectedWeekId]
+  );
+  const canStepPrevWeek = selectedWeekIdx > 0;
+  const canStepNextWeek = selectedWeekIdx !== -1 && selectedWeekId !== currentWeekId && selectedWeekIdx < availableWeeks.length - 1;
+
+  function stepWeek(delta) {
+    if (selectedWeekIdx === -1) return;
+    const nextIdx = selectedWeekIdx + delta;
+    if (nextIdx >= 0 && nextIdx < availableWeeks.length) {
+      setSelectedWeekId(availableWeeks[nextIdx].weekId);
     }
   }
 
@@ -1892,10 +1989,12 @@ function TransactionsTab({
         <div style={{ display: "flex", alignItems: "center", gap: 4, marginBottom: 8 }}>
           <button
             type="button"
-            onClick={() => scrollWeekStrip(-160)}
-            aria-label="Cuộn sang trái"
+            onClick={() => stepWeek(-1)}
+            disabled={!canStepPrevWeek}
+            aria-label="Lùi về tuần cũ hơn"
+            title="Tuần cũ hơn"
             style={{
-              width: 24,
+              width: 26,
               height: 28,
               borderRadius: 8,
               border: `1px solid ${T.border}`,
@@ -1904,7 +2003,8 @@ function TransactionsTab({
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              cursor: "pointer",
+              cursor: canStepPrevWeek ? "pointer" : "not-allowed",
+              opacity: canStepPrevWeek ? 1 : 0.35,
               flexShrink: 0,
               padding: 0,
             }}
@@ -1931,6 +2031,9 @@ function TransactionsTab({
               return (
                 <button
                   key={w.weekId}
+                  ref={(el) => {
+                    if (el) weekBtnRefs.current[w.weekId] = el;
+                  }}
                   type="button"
                   onClick={() => setSelectedWeekId(w.weekId)}
                   style={{
@@ -1954,10 +2057,12 @@ function TransactionsTab({
 
           <button
             type="button"
-            onClick={() => scrollWeekStrip(160)}
-            aria-label="Cuộn sang phải"
+            onClick={() => stepWeek(1)}
+            disabled={!canStepNextWeek}
+            aria-label="Tiến tới tuần mới hơn"
+            title={canStepNextWeek ? "Tuần mới hơn" : "Đang ở tuần hiện tại"}
             style={{
-              width: 24,
+              width: 26,
               height: 28,
               borderRadius: 8,
               border: `1px solid ${T.border}`,
@@ -1966,7 +2071,8 @@ function TransactionsTab({
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              cursor: "pointer",
+              cursor: canStepNextWeek ? "pointer" : "not-allowed",
+              opacity: canStepNextWeek ? 1 : 0.35,
               flexShrink: 0,
               padding: 0,
             }}

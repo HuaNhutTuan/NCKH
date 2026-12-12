@@ -63,6 +63,13 @@ export default function WeeklyReportContent({
   useEffect(() => {
     if (!report || !report.weekId) return;
 
+    // Tuần đang diễn ra: không gọi AI tạo nhận xét tổng kết khi tuần chưa kết thúc
+    if (report.isCurrentWeek) {
+      setAiInsights(null);
+      setLoadingInsights(false);
+      return;
+    }
+
     // Nếu không có giao dịch trong tuần, dùng ruleInsights luôn
     if (!report.hasTransactions || report.totalExpense <= 0) {
       setAiInsights(null);
@@ -71,19 +78,17 @@ export default function WeeklyReportContent({
     }
 
     // Ưu tiên cache từ DB hoặc localStorage (đối với tuần đã kết thúc)
-    if (!report.isCurrentWeek) {
-      if (Array.isArray(cachedDbInsights) && cachedDbInsights.length > 0) {
-        setAiInsights(cachedDbInsights);
-        setLocalInsights(userId, report.weekId, cachedDbInsights);
-        setLoadingInsights(false);
-        return;
-      }
-      const localCached = getLocalInsights(userId, report.weekId);
-      if (localCached) {
-        setAiInsights(localCached);
-        setLoadingInsights(false);
-        return;
-      }
+    if (Array.isArray(cachedDbInsights) && cachedDbInsights.length > 0) {
+      setAiInsights(cachedDbInsights);
+      setLocalInsights(userId, report.weekId, cachedDbInsights);
+      setLoadingInsights(false);
+      return;
+    }
+    const localCached = getLocalInsights(userId, report.weekId);
+    if (localCached) {
+      setAiInsights(localCached);
+      setLoadingInsights(false);
+      return;
     }
 
     if (!token) {
@@ -636,73 +641,90 @@ export default function WeeklyReportContent({
         )}
       </div>
 
-      {/* 4. Nhận xét chi tiêu thông minh (AI / Rule-based Insights) */}
-      <div
-        style={{
-          background: "linear-gradient(135deg, rgba(18, 63, 56, 0.06), rgba(217, 164, 65, 0.1))",
-          border: `1.5px solid rgba(31, 111, 99, 0.22)`,
-          borderRadius: 14,
-          padding: "12px 13px",
-        }}
-      >
+      {/* 4. Nhận xét chi tiêu thông minh (chỉ hiển thị sau khi kết thúc tuần) */}
+      {report.isCurrentWeek ? (
         <div
           style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginBottom: 8,
+            background: "#F5F2E8",
+            border: `1px dashed ${T.border}`,
+            borderRadius: 12,
+            padding: "10px 12px",
+            fontSize: 11.5,
+            lineHeight: 1.45,
+            color: T.inkSoft,
+            textAlign: "center",
+          }}
+        >
+          Tuần này đang diễn ra. Nhận xét tổng kết từ Tuấn sẽ hiển thị sau khi kết thúc Chủ nhật.
+        </div>
+      ) : (
+        <div
+          style={{
+            background: "linear-gradient(135deg, rgba(18, 63, 56, 0.06), rgba(217, 164, 65, 0.1))",
+            border: `1.5px solid rgba(31, 111, 99, 0.22)`,
+            borderRadius: 14,
+            padding: "12px 13px",
           }}
         >
           <div
             style={{
               display: "flex",
               alignItems: "center",
-              gap: 6,
-              fontSize: 13,
-              fontWeight: 700,
-              color: T.tealDark,
-              fontFamily: "'Space Grotesk', sans-serif",
+              justifyContent: "space-between",
+              marginBottom: 8,
             }}
           >
-            <Sparkles size={15} color={T.goldDark} />
-            <span>Nhận xét thông minh từ Tuấn</span>
-          </div>
-          {loadingInsights && (
-            <span
+            <div
               style={{
-                display: "inline-flex",
+                display: "flex",
                 alignItems: "center",
-                gap: 4,
-                fontSize: 10.5,
-                color: T.teal,
-                fontWeight: 600,
+                gap: 6,
+                fontSize: 13,
+                fontWeight: 700,
+                color: T.tealDark,
+                fontFamily: "'Space Grotesk', sans-serif",
               }}
             >
-              <Loader2 size={12} className="spin" style={{ animation: "spin 1s linear infinite" }} />
-              <span>AI đang phân tích...</span>
-            </span>
-          )}
-        </div>
+              <Sparkles size={15} color={T.goldDark} />
+              <span>Nhận xét thông minh từ Tuấn</span>
+            </div>
+            {loadingInsights && (
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                  fontSize: 10.5,
+                  color: T.teal,
+                  fontWeight: 600,
+                }}
+              >
+                <Loader2 size={12} className="spin" style={{ animation: "spin 1s linear infinite" }} />
+                <span>AI đang phân tích...</span>
+              </span>
+            )}
+          </div>
 
-        <ul
-          style={{
-            margin: 0,
-            paddingLeft: 16,
-            display: "flex",
-            flexDirection: "column",
-            gap: 6,
-            fontSize: 12.2,
-            lineHeight: 1.48,
-            color: T.ink,
-          }}
-        >
-          {displayInsights.slice(0, 3).map((text, i) => (
-            <li key={i} style={{ paddingLeft: 2 }}>
-              {text}
-            </li>
-          ))}
-        </ul>
-      </div>
+          <ul
+            style={{
+              margin: 0,
+              paddingLeft: 16,
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+              fontSize: 12.2,
+              lineHeight: 1.48,
+              color: T.ink,
+            }}
+          >
+            {displayInsights.slice(0, 3).map((text, i) => (
+              <li key={i} style={{ paddingLeft: 2 }}>
+                {text}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

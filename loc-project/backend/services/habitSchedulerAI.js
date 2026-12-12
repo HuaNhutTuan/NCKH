@@ -407,10 +407,10 @@ async function getReminderStatus(userId) {
 
   const [rows] = await pool.query(
     `SELECT
-       SUM(CASE WHEN tx_date = ? THEN 1 ELSE 0 END) AS yesterday_count,
-       SUM(CASE WHEN tx_date = ? THEN 1 ELSE 0 END) AS today_count
+       SUM(CASE WHEN COALESCE(logged_date, DATE(CONVERT_TZ(created_at, '+00:00', '+07:00')), tx_date) = ? THEN 1 ELSE 0 END) AS yesterday_count,
+       SUM(CASE WHEN COALESCE(logged_date, DATE(CONVERT_TZ(created_at, '+00:00', '+07:00')), tx_date) = ? THEN 1 ELSE 0 END) AS today_count
      FROM transactions
-     WHERE user_id = ? AND tx_date IN (?, ?)`,
+     WHERE user_id = ? AND COALESCE(logged_date, DATE(CONVERT_TZ(created_at, '+00:00', '+07:00')), tx_date) IN (?, ?)`,
     [yesterdayVN, todayVN, userId, yesterdayVN, todayVN]
   );
 

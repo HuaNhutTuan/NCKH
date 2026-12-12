@@ -219,17 +219,25 @@ export function computeWeeklyReport(transactions = [], weekMondayYMD, catMetaFn,
 
   const isCurrentWeek = weekMondayYMD === currentMondayYMD;
 
-  // Lọc giao dịch trong tuần này và tuần trước
+  // Lọc giao dịch trong tuần này và tuần trước theo transaction_date (số liệu tài chính)
   const weekTx = [];
   const prevWeekTx = [];
+  const loggedDateSet = new Set();
 
   transactions.forEach((t) => {
-    const d = normalizeTxDate(t.date);
-    if (!d) return;
-    if (d >= weekMondayYMD && d <= weekSundayYMD) {
-      weekTx.push({ ...t, _ymd: d });
-    } else if (d >= prevMondayYMD && d <= prevSundayYMD) {
-      prevWeekTx.push({ ...t, _ymd: d });
+    const txD = normalizeTxDate(t.transaction_date || t.date);
+    if (txD) {
+      if (txD >= weekMondayYMD && txD <= weekSundayYMD) {
+        weekTx.push({ ...t, _ymd: txD });
+      } else if (txD >= prevMondayYMD && txD <= prevSundayYMD) {
+        prevWeekTx.push({ ...t, _ymd: txD });
+      }
+    }
+
+    // Kỷ luật ghi chép X/7 ngày: chỉ tính theo logged_date (ngày thực tế bấm Lưu)
+    const logD = normalizeTxDate(t.logged_date || t.transaction_date || t.date);
+    if (logD && logD >= weekMondayYMD && logD <= weekSundayYMD) {
+      loggedDateSet.add(logD);
     }
   });
 
@@ -255,9 +263,8 @@ export function computeWeeklyReport(transactions = [], weekMondayYMD, catMetaFn,
   }
   const dailyAvg = Math.round(totalExpense / daysInScope);
 
-  // Kỷ luật ghi chép: số ngày có ít nhất 1 giao dịch (thu hoặc chi)
-  const recordedDateSet = new Set(weekTx.map((t) => t._ymd));
-  const recordedDays = recordedDateSet.size;
+  // Kỷ luật ghi chép: số ngày phân biệt trong logged_date thuộc tuần này
+  const recordedDays = loggedDateSet.size;
 
   // Cân bằng Thiết yếu / Mong muốn
   let needsExpense = 0;
@@ -414,7 +421,33 @@ export function buildRuleBasedInsights(report) {
 }
 
 /**
- * Lấy danh sách các tuần để hiển thị trong bộ chọn tuần tại Sổ giao dịch
+ * Tính chuỗi ngày ghi chép liên tục (Streak) dựa trên tập ngày phân biệt của logged_date
+ */
+export function computeLoggingStreak(transactions = []) {
+  const loggedSet = new Set();
+  transactions.forEach((t) => {
+    const d = normalizeTxDate(t.logged_date || t.transaction_date || t.date);
+    if (d) loggedSet.add(d);
+  });
+  if (loggedSet.size === 0) return 0;
+
+  const today = getTodayVN();
+  const yesterday = addDaysYMD(today, -1);
+
+  let cursor = loggedSet.has(today) ? today : loggedSet.has(yesterday) ? yesterday : null;
+  if (!cursor) return 0;
+
+  let streak = 0;
+  while (loggedSet.has(cursor)) {
+    streak += 1;
+    cursor = addDaysYMD(cursor, -1);
+  }
+  return streak;
+}
+
+/**
+ * Lấy danh sách các tuần theo trục thời gian từ trái sang phải (quá khứ -> hiện tại)
+ * Các tuần cũ hơn bên trái -> Tuần trước -> Tuần này ở ngoài cùng bên phải
  */
 export function getAvailableWeeks(transactions = []) {
   const currentMonday = getMondayOfWeek(getTodayVN());
@@ -427,17 +460,16 @@ export function getAvailableWeeks(transactions = []) {
   }
 
   transactions.forEach((t) => {
-    const d = normalizeTxDate(t.date);
+    const d = normalizeTxDate(t.transaction_date || t.date);
     if (d) {
       weekSet.add(getMondayOfWeek(d));
     }
   });
 
   return Array.from(weekSet)
-    .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
     .map((weekId) => {
       const range = formatWeekRangeVN(weekId);
-      let label = range;
       let shortTag = "";
       if (weekId === currentMonday) {
         shortTag = "Tuần này";
