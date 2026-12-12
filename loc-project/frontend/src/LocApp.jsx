@@ -1724,6 +1724,13 @@ function TransactionsTab({
   const [walletFilter, setWalletFilter] = useState("all"); // "all" | "expense" | "income" | "need" | "want"
   const [searchQuery, setSearchQuery] = useState("");
   const [showHelp, setShowHelp] = useState(false);
+  const weekStripRef = useRef(null);
+
+  function scrollWeekStrip(delta) {
+    if (weekStripRef.current) {
+      weekStripRef.current.scrollBy({ left: delta, behavior: "smooth" });
+    }
+  }
 
   const selectedWeekMeta = useMemo(
     () => availableWeeks.find((w) => w.weekId === selectedWeekId) || availableWeeks[0],
@@ -1876,19 +1883,50 @@ function TransactionsTab({
           </div>
         </div>
 
-        {/* Bộ chọn tuần: Thanh trượt ngang nhanh + Dropdown đầy đủ */}
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
+        {/* Bộ chọn tuần: Thanh trượt ngang có nút cuộn + thanh cuộn mỏng */}
+        <style>{`
+          .week-strip::-webkit-scrollbar { height: 4px; }
+          .week-strip::-webkit-scrollbar-track { background: transparent; }
+          .week-strip::-webkit-scrollbar-thumb { background: ${T.border}; border-radius: 99px; }
+        `}</style>
+        <div style={{ display: "flex", alignItems: "center", gap: 4, marginBottom: 8 }}>
+          <button
+            type="button"
+            onClick={() => scrollWeekStrip(-160)}
+            aria-label="Cuộn sang trái"
+            style={{
+              width: 24,
+              height: 28,
+              borderRadius: 8,
+              border: `1px solid ${T.border}`,
+              background: "#F5F2E8",
+              color: T.tealDark,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              cursor: "pointer",
+              flexShrink: 0,
+              padding: 0,
+            }}
+          >
+            <ChevronLeft size={14} />
+          </button>
+
           <div
+            ref={weekStripRef}
+            className="week-strip"
             style={{
               display: "flex",
               gap: 6,
               overflowX: "auto",
-              scrollbarWidth: "none",
+              minWidth: 0,
               flex: 1,
-              paddingBottom: 2,
+              paddingBottom: 5,
+              scrollbarWidth: "thin",
+              scrollbarColor: `${T.border} transparent`,
             }}
           >
-            {availableWeeks.slice(0, 4).map((w) => {
+            {availableWeeks.map((w) => {
               const active = w.weekId === selectedWeekId;
               return (
                 <button
@@ -1914,12 +1952,44 @@ function TransactionsTab({
             })}
           </div>
 
+          <button
+            type="button"
+            onClick={() => scrollWeekStrip(160)}
+            aria-label="Cuộn sang phải"
+            style={{
+              width: 24,
+              height: 28,
+              borderRadius: 8,
+              border: `1px solid ${T.border}`,
+              background: "#F5F2E8",
+              color: T.tealDark,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              cursor: "pointer",
+              flexShrink: 0,
+              padding: 0,
+            }}
+          >
+            <ChevronRight size={14} />
+          </button>
+        </div>
+
+        {/* Hàng chọn nhanh dropdown + nút thu gọn / mở rộng báo cáo tuần */}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            marginBottom: showWeeklyReport ? 10 : 0,
+          }}
+        >
           <select
             aria-label="Chọn tuần xem báo cáo"
             value={selectedWeekId}
             onChange={(e) => setSelectedWeekId(e.target.value)}
             style={{
-              padding: "6px 8px",
+              padding: "7px 9px",
               borderRadius: 10,
               border: `1px solid ${T.border}`,
               background: "#FBFAF4",
@@ -1927,8 +1997,8 @@ function TransactionsTab({
               fontSize: 11.5,
               fontWeight: 600,
               cursor: "pointer",
-              maxWidth: 135,
-              flexShrink: 0,
+              minWidth: 0,
+              flex: 1,
             }}
           >
             {availableWeeks.map((w) => (
@@ -1937,35 +2007,30 @@ function TransactionsTab({
               </option>
             ))}
           </select>
-        </div>
 
-        {/* Nút thu gọn / mở rộng báo cáo tuần */}
-        <button
-          type="button"
-          onClick={() => setShowWeeklyReport((v) => !v)}
-          style={{
-            width: "100%",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            padding: "7px 10px",
-            borderRadius: 10,
-            border: `1px solid ${T.paperLine}`,
-            background: "#F5F2E8",
-            color: T.tealDark,
-            fontSize: 12,
-            fontWeight: 700,
-            cursor: "pointer",
-            marginBottom: showWeeklyReport ? 10 : 0,
-          }}
-        >
-          <span>
-            {showWeeklyReport
-              ? `Đang xem báo cáo: ${selectedWeekMeta?.label || selectedWeekReport?.rangeLabel}`
-              : `Mở báo cáo tuần (${selectedWeekReport?.rangeLabel})`}
-          </span>
-          {showWeeklyReport ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-        </button>
+          <button
+            type="button"
+            onClick={() => setShowWeeklyReport((v) => !v)}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 4,
+              padding: "7px 10px",
+              borderRadius: 10,
+              border: `1px solid ${T.paperLine}`,
+              background: "#F5F2E8",
+              color: T.tealDark,
+              fontSize: 11.5,
+              fontWeight: 700,
+              cursor: "pointer",
+              whiteSpace: "nowrap",
+              flexShrink: 0,
+            }}
+          >
+            <span>{showWeeklyReport ? "Thu gọn" : "Xem báo cáo"}</span>
+            {showWeeklyReport ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          </button>
+        </div>
 
         {showWeeklyReport && (
           <WeeklyReportContent
