@@ -37,6 +37,12 @@ const T = {
 };
 
 const fmtVND = (n) => Math.round(Number(n) || 0).toLocaleString("vi-VN") + "đ";
+const fmtShortVND = (n) => {
+  const v = Math.round(Number(n) || 0);
+  if (v >= 1000000) return `${(v / 1000000).toFixed(2).replace(/\.?0+$/, "")}tr`;
+  if (v >= 1000) return `${Math.round(v / 1000)}k`;
+  return `${v}đ`;
+};
 
 const HOUSING_CONTEXTS = [
   {
@@ -114,6 +120,7 @@ export default function VirtualDeductionsSection({
 }) {
   const [surveyOpen, setSurveyOpen] = useState(false);
   const [surveyStep, setSurveyStep] = useState(1);
+  const [surveyGroupStep, setSurveyGroupStep] = useState(0); // 0: Nhóm 1/3, 1: Nhóm 2/3, 2: Nhóm 3/3, 3: Xác nhận
   const [housingContext, setHousingContext] = useState("boarding");
   const [selectedChips, setSelectedChips] = useState([]); // [{ id, name, category, expected_amount, due_day, nature }]
   const [activeChipId, setActiveChipId] = useState(null);
@@ -182,6 +189,7 @@ export default function VirtualDeductionsSection({
 
   function openSurvey() {
     setSurveyStep(1);
+    setSurveyGroupStep(0);
     setSelectedChips([]);
     setActiveChipId(null);
     setCustomMode(false);
@@ -227,6 +235,7 @@ export default function VirtualDeductionsSection({
           expected_amount: amt,
           due_day: dueDay,
           nature: draftNature,
+          groupIdx: surveyGroupStep < 3 ? surveyGroupStep : 2,
         },
       ]);
       setCustomMode(false);
@@ -248,6 +257,7 @@ export default function VirtualDeductionsSection({
         expected_amount: amt,
         due_day: dueDay,
         nature: draftNature,
+        groupIdx: surveyGroupStep < 3 ? surveyGroupStep : 2,
       };
       if (idx >= 0) {
         const copy = [...prev];
@@ -876,6 +886,9 @@ export default function VirtualDeductionsSection({
                         type="button"
                         onClick={() => {
                           setHousingContext(ctx.id);
+                          setSurveyGroupStep(0);
+                          setActiveChipId(null);
+                          setCustomMode(false);
                           setSurveyStep(2);
                         }}
                         style={{
@@ -915,204 +928,466 @@ export default function VirtualDeductionsSection({
                 </div>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                  {CHIP_GROUPS.map((group) => {
-                    const visibleItems = group.items.filter((it) => it.contexts.includes(housingContext));
-                    if (visibleItems.length === 0) return null;
-                    return (
-                      <div key={group.title}>
-                        <div style={{ fontSize: 11.5, fontWeight: 700, color: T.tealDark, marginBottom: 6 }}>
-                          {group.title}
-                        </div>
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                          {visibleItems.map((chip) => {
-                            const isAdded = selectedChips.some((c) => c.id === chip.id);
-                            const isEditingNow = activeChipId === chip.id;
-                            const isRecommended = contextObj.recommendedIds.includes(chip.id);
-                            return (
-                              <button
-                                key={chip.id}
-                                type="button"
-                                onClick={() => handleSelectChip(chip)}
-                                style={{
-                                  padding: "6px 10px",
-                                  borderRadius: 16,
-                                  fontSize: 11.5,
-                                  fontWeight: isAdded || isEditingNow ? 700 : 500,
-                                  border: isEditingNow
-                                    ? `1.5px solid ${T.gold}`
-                                    : isAdded
-                                    ? `1.5px solid ${T.teal}`
-                                    : `1px solid ${T.border}`,
-                                  background: isAdded ? T.tealDark : isEditingNow ? "#FEF3C7" : T.card,
-                                  color: isAdded ? "#F1EEE3" : T.ink,
-                                  cursor: "pointer",
-                                }}
-                              >
-                                {isAdded ? "✓ " : isRecommended ? "★ " : ""}{chip.name}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveChipId(null);
-                      setCustomMode(true);
-                      setDraftCustomName("");
-                      setDraftAmount("");
-                      setDraftDueDay("5");
-                      setDraftNature("need");
-                    }}
-                    style={{
-                      alignSelf: "flex-start",
-                      background: "none",
-                      border: `1px dashed ${T.teal}`,
-                      borderRadius: 10,
-                      padding: "6px 11px",
-                      fontSize: 12,
-                      fontWeight: 700,
-                      color: T.teal,
-                      cursor: "pointer",
-                    }}
-                  >
-                    + Thêm khoản khác
-                  </button>
-
-                  {/* Ô nhập nhanh 3 trường khi chạm chip hoặc + Thêm khoản khác */}
-                  {(activeChipId || customMode) && (
-                    <div
+                  {/* Thanh chỉ báo tiến độ 3 nhóm + nút lùi nhóm trước */}
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveChipId(null);
+                        setCustomMode(false);
+                        if (surveyGroupStep > 0) {
+                          setSurveyGroupStep((s) => s - 1);
+                        } else {
+                          setSurveyStep(1);
+                        }
+                      }}
                       style={{
-                        background: T.card,
-                        border: `1.5px solid ${T.teal}`,
-                        borderRadius: 12,
-                        padding: 11,
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 8,
+                        background: "none",
+                        border: "none",
+                        padding: 0,
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        color: T.teal,
+                        cursor: "pointer",
                       }}
                     >
-                      {customMode && (
-                        <input
-                          type="text"
-                          placeholder="Tên khoản cố định (vd: Học phí)"
-                          value={draftCustomName}
-                          onChange={(e) => setDraftCustomName(e.target.value)}
-                          style={{ padding: "8px 10px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
-                        />
-                      )}
-                      <div style={{ display: "grid", gridTemplateColumns: "1fr 90px", gap: 8 }}>
-                        <div>
-                          <div style={{ fontSize: 10.5, color: T.inkSoft, marginBottom: 3 }}>Số tiền dự kiến (đ)</div>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            placeholder="vd: 1.500.000"
-                            value={draftAmount}
-                            onChange={(e) => handleNumericChange(e, setDraftAmount)}
-                            style={{ width: "100%", padding: "8px 9px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
-                          />
-                        </div>
-                        <div>
-                          <div style={{ fontSize: 10.5, color: T.inkSoft, marginBottom: 3 }}>Ngày đóng</div>
-                          <input
-                            type="number"
-                            min={1}
-                            max={31}
-                            value={draftDueDay}
-                            onChange={(e) => setDraftDueDay(e.target.value)}
-                            style={{ width: "100%", padding: "8px 9px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
-                          />
-                        </div>
-                      </div>
+                      {surveyGroupStep === 0 ? "← Hoàn cảnh cư trú" : "← Nhóm trước"}
+                    </button>
 
-                      <div>
-                        <div style={{ fontSize: 10.5, color: T.inkSoft, marginBottom: 4 }}>Loại khoản</div>
-                        <div style={{ display: "flex", gap: 6 }}>
-                          {["need", "want", "saving"].map((nat) => (
-                            <button
-                              key={nat}
-                              type="button"
-                              onClick={() => setDraftNature(nat)}
-                              style={{
-                                flex: 1,
-                                padding: "6px 4px",
-                                borderRadius: 8,
-                                fontSize: 11.5,
-                                fontWeight: draftNature === nat ? 700 : 500,
-                                border: draftNature === nat ? `1.5px solid ${T.teal}` : `1px solid ${T.border}`,
-                                background: draftNature === nat ? T.tealDark : T.paper,
-                                color: draftNature === nat ? "#F1EEE3" : T.ink,
-                                cursor: "pointer",
-                              }}
-                            >
-                              {NATURE_LABELS[nat].label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: T.tealDark }}>
+                      {surveyGroupStep < 3 ? `Nhóm ${surveyGroupStep + 1}/3` : "Xác nhận danh sách"}
+                    </span>
+                  </div>
 
-                      <button
-                        type="button"
-                        onClick={handleAddChipDraft}
-                        className="btn-teal"
+                  {/* Thanh tiến trình 3 chặng */}
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 5 }}>
+                    {[0, 1, 2].map((idx) => (
+                      <div
+                        key={idx}
                         style={{
-                          background: T.teal,
-                          color: "#FFF",
-                          border: "none",
-                          borderRadius: 9,
-                          padding: "8px 0",
-                          fontSize: 12.5,
-                          fontWeight: 700,
-                          cursor: "pointer",
+                          height: 4,
+                          borderRadius: 99,
+                          background: idx <= surveyGroupStep ? T.teal : T.border,
+                          transition: "background 0.25s ease",
                         }}
-                      >
-                        Đưa vào danh sách giữ chỗ
-                      </button>
+                      />
+                    ))}
+                  </div>
+
+                  {/* Tóm tắt gọn các khoản đã chọn ở nhóm trước */}
+                  {surveyGroupStep > 0 && surveyGroupStep < 3 && selectedChips.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        gap: 5,
+                        overflowX: "auto",
+                        paddingBottom: 2,
+                        scrollbarWidth: "none",
+                      }}
+                    >
+                      {selectedChips.map((c) => (
+                        <span
+                          key={c.id}
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            padding: "3px 8px",
+                            borderRadius: 12,
+                            background: "rgba(31, 111, 99, 0.12)",
+                            color: T.tealDark,
+                            whiteSpace: "nowrap",
+                            flexShrink: 0,
+                          }}
+                        >
+                          ✓ {c.name} ({fmtShortVND(c.expected_amount)})
+                        </span>
+                      ))}
                     </div>
                   )}
 
-                  {/* Danh sách các khoản đã chọn trong khảo sát */}
-                  {selectedChips.length > 0 && (
-                    <div style={{ background: "#F5F2E8", borderRadius: 10, padding: "9px 10px" }}>
-                      <div style={{ fontSize: 11, fontWeight: 700, color: T.tealDark, marginBottom: 5 }}>
-                        Đã chọn ({selectedChips.length} khoản):
-                      </div>
-                      {selectedChips.map((c) => (
-                        <div
-                          key={c.id}
-                          style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            alignItems: "center",
-                            fontSize: 11.5,
-                            padding: "4px 0",
-                            borderBottom: `1px solid ${T.paperLine}`,
-                          }}
-                        >
-                          <span>{c.name} (ngày {c.due_day})</span>
-                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                            <strong>{fmtVND(c.expected_amount)}</strong>
-                            <button
-                              type="button"
-                              onClick={() => setSelectedChips((prev) => prev.filter((x) => x.id !== c.id))}
-                              style={{ background: "none", border: "none", color: T.brick, cursor: "pointer", padding: 2 }}
-                            >
-                              <X size={13} />
-                            </button>
+                  {/* CHẶNG 1, 2, 3: Hiển thị tuần tự từng nhóm */}
+                  {surveyGroupStep < 3 && (() => {
+                    const group = CHIP_GROUPS[surveyGroupStep];
+                    const visibleItems = group.items.filter((it) => it.contexts.includes(housingContext));
+                    const itemsInCurrentGroup = selectedChips.filter((c) => c.groupIdx === surveyGroupStep);
+
+                    return (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 11 }}>
+                        <div>
+                          <div style={{ fontSize: 13.5, fontWeight: 700, color: T.tealDark, fontFamily: "'Space Grotesk', sans-serif", marginBottom: 7 }}>
+                            {group.title}
+                          </div>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                            {visibleItems.map((chip) => {
+                              const isAdded = selectedChips.some((c) => c.id === chip.id);
+                              const isEditingNow = activeChipId === chip.id;
+                              const isRecommended = contextObj.recommendedIds.includes(chip.id);
+                              return (
+                                <button
+                                  key={chip.id}
+                                  type="button"
+                                  onClick={() => handleSelectChip(chip)}
+                                  style={{
+                                    padding: "6px 10px",
+                                    borderRadius: 16,
+                                    fontSize: 11.5,
+                                    fontWeight: isAdded || isEditingNow ? 700 : 500,
+                                    border: isEditingNow
+                                      ? `1.5px solid ${T.gold}`
+                                      : isAdded
+                                      ? `1.5px solid ${T.teal}`
+                                      : `1px solid ${T.border}`,
+                                    background: isAdded ? T.tealDark : isEditingNow ? "#FEF3C7" : T.card,
+                                    color: isAdded ? "#F1EEE3" : T.ink,
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  {isAdded ? "✓ " : isRecommended ? "★ " : ""}{chip.name}
+                                </button>
+                              );
+                            })}
                           </div>
                         </div>
-                      ))}
+
+                        {surveyGroupStep === 2 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveChipId(null);
+                              setCustomMode(true);
+                              setDraftCustomName("");
+                              setDraftAmount("");
+                              setDraftDueDay("5");
+                              setDraftNature("need");
+                            }}
+                            style={{
+                              alignSelf: "flex-start",
+                              background: "none",
+                              border: `1px dashed ${T.teal}`,
+                              borderRadius: 10,
+                              padding: "6px 11px",
+                              fontSize: 12,
+                              fontWeight: 700,
+                              color: T.teal,
+                              cursor: "pointer",
+                            }}
+                          >
+                            + Thêm khoản khác
+                          </button>
+                        )}
+
+                        {/* Ô nhập nhanh 3 trường khi chạm chip hoặc + Thêm khoản khác */}
+                        {(activeChipId || customMode) && (
+                          <div
+                            style={{
+                              background: T.card,
+                              border: `1.5px solid ${T.teal}`,
+                              borderRadius: 12,
+                              padding: 11,
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 8,
+                            }}
+                          >
+                            {customMode && (
+                              <input
+                                type="text"
+                                placeholder="Tên khoản cố định (vd: Học phí)"
+                                value={draftCustomName}
+                                onChange={(e) => setDraftCustomName(e.target.value)}
+                                style={{ padding: "8px 10px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
+                              />
+                            )}
+                            <div style={{ display: "grid", gridTemplateColumns: "1fr 90px", gap: 8 }}>
+                              <div>
+                                <div style={{ fontSize: 10.5, color: T.inkSoft, marginBottom: 3 }}>Số tiền dự kiến (đ)</div>
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  placeholder="vd: 1.500.000"
+                                  value={draftAmount}
+                                  onChange={(e) => handleNumericChange(e, setDraftAmount)}
+                                  style={{ width: "100%", padding: "8px 9px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
+                                />
+                              </div>
+                              <div>
+                                <div style={{ fontSize: 10.5, color: T.inkSoft, marginBottom: 3 }}>Ngày đóng</div>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={31}
+                                  value={draftDueDay}
+                                  onChange={(e) => setDraftDueDay(e.target.value)}
+                                  style={{ width: "100%", padding: "8px 9px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
+                                />
+                              </div>
+                            </div>
+
+                            <div>
+                              <div style={{ fontSize: 10.5, color: T.inkSoft, marginBottom: 4 }}>Loại khoản</div>
+                              <div style={{ display: "flex", gap: 6 }}>
+                                {["need", "want", "saving"].map((nat) => (
+                                  <button
+                                    key={nat}
+                                    type="button"
+                                    onClick={() => setDraftNature(nat)}
+                                    style={{
+                                      flex: 1,
+                                      padding: "6px 4px",
+                                      borderRadius: 8,
+                                      fontSize: 11.5,
+                                      fontWeight: draftNature === nat ? 700 : 500,
+                                      border: draftNature === nat ? `1.5px solid ${T.teal}` : `1px solid ${T.border}`,
+                                      background: draftNature === nat ? T.tealDark : T.paper,
+                                      color: draftNature === nat ? "#F1EEE3" : T.ink,
+                                      cursor: "pointer",
+                                    }}
+                                  >
+                                    {NATURE_LABELS[nat].label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={handleAddChipDraft}
+                              className="btn-teal"
+                              style={{
+                                background: T.teal,
+                                color: "#FFF",
+                                border: "none",
+                                borderRadius: 9,
+                                padding: "8px 0",
+                                fontSize: 12.5,
+                                fontWeight: 700,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Đưa vào danh sách giữ chỗ
+                            </button>
+                          </div>
+                        )}
+
+                        {/* Điều hướng trong từng nhóm: Bỏ qua nhóm này (nhỏ màu xám) & Tiếp tục → */}
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            paddingTop: 4,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveChipId(null);
+                              setCustomMode(false);
+                              setSurveyGroupStep((s) => s + 1);
+                            }}
+                            style={{
+                              background: "none",
+                              border: "none",
+                              padding: "6px 4px",
+                              fontSize: 12,
+                              fontWeight: 500,
+                              color: "#6B7280",
+                              cursor: "pointer",
+                            }}
+                          >
+                            Bỏ qua nhóm này
+                          </button>
+
+                          {itemsInCurrentGroup.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveChipId(null);
+                                setCustomMode(false);
+                                setSurveyGroupStep((s) => s + 1);
+                              }}
+                              className="btn-teal"
+                              style={{
+                                background: T.tealDark,
+                                color: "#F1EEE3",
+                                border: "none",
+                                borderRadius: 10,
+                                padding: "8px 14px",
+                                fontSize: 12.5,
+                                fontWeight: 700,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Tiếp tục →
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* CHẶNG CUỐI (Xác nhận danh sách giữ chỗ) */}
+                  {surveyGroupStep === 3 && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                      <div style={{ fontSize: 13.5, fontWeight: 700, color: T.tealDark, fontFamily: "'Space Grotesk', sans-serif" }}>
+                        Xác nhận danh sách giữ chỗ ({selectedChips.length} khoản)
+                      </div>
+
+                      {selectedChips.length === 0 ? (
+                        <div style={{ background: "#F5F2E8", borderRadius: 10, padding: "14px 12px", fontSize: 12, color: T.inkSoft, textAlign: "center" }}>
+                          Bạn chưa chọn khoản cố định nào. Hãy bấm <strong>+ Thêm khoản khác</strong> hoặc <strong>Quay lại</strong> để chọn.
+                        </div>
+                      ) : (
+                        <div style={{ background: "#F5F2E8", borderRadius: 10, padding: "9px 10px" }}>
+                          {selectedChips.map((c) => {
+                            const nat = NATURE_LABELS[c.nature] || NATURE_LABELS.need;
+                            return (
+                              <div
+                                key={c.id}
+                                style={{
+                                  display: "flex",
+                                  justifyContent: "space-between",
+                                  alignItems: "center",
+                                  fontSize: 12,
+                                  padding: "6px 0",
+                                  borderBottom: `1px solid ${T.paperLine}`,
+                                  gap: 8,
+                                }}
+                              >
+                                <div style={{ minWidth: 0 }}>
+                                  <div style={{ fontWeight: 600, color: T.ink }}>{c.name}</div>
+                                  <div style={{ fontSize: 10.5, color: T.inkSoft }}>
+                                    Ngày {c.due_day} · {nat.label}
+                                  </div>
+                                </div>
+                                <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                                  <strong style={{ color: T.tealDark }}>{fmtVND(c.expected_amount)}</strong>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedChips((prev) => prev.filter((x) => x.id !== c.id))}
+                                    style={{ background: "none", border: "none", color: T.brick, cursor: "pointer", padding: 2 }}
+                                  >
+                                    <X size={14} />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveChipId(null);
+                          setCustomMode(true);
+                          setDraftCustomName("");
+                          setDraftAmount("");
+                          setDraftDueDay("5");
+                          setDraftNature("need");
+                        }}
+                        style={{
+                          alignSelf: "flex-start",
+                          background: "none",
+                          border: `1px dashed ${T.teal}`,
+                          borderRadius: 10,
+                          padding: "6px 11px",
+                          fontSize: 12,
+                          fontWeight: 700,
+                          color: T.teal,
+                          cursor: "pointer",
+                        }}
+                      >
+                        + Thêm khoản khác
+                      </button>
+
+                      {customMode && (
+                        <div
+                          style={{
+                            background: T.card,
+                            border: `1.5px solid ${T.teal}`,
+                            borderRadius: 12,
+                            padding: 11,
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 8,
+                          }}
+                        >
+                          <input
+                            type="text"
+                            placeholder="Tên khoản cố định (vd: Học phí)"
+                            value={draftCustomName}
+                            onChange={(e) => setDraftCustomName(e.target.value)}
+                            style={{ padding: "8px 10px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
+                          />
+                          <div style={{ display: "grid", gridTemplateColumns: "1fr 90px", gap: 8 }}>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              placeholder="Số tiền dự kiến"
+                              value={draftAmount}
+                              onChange={(e) => handleNumericChange(e, setDraftAmount)}
+                              style={{ width: "100%", padding: "8px 9px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
+                            />
+                            <input
+                              type="number"
+                              min={1}
+                              max={31}
+                              value={draftDueDay}
+                              onChange={(e) => setDraftDueDay(e.target.value)}
+                              style={{ width: "100%", padding: "8px 9px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
+                            />
+                          </div>
+                          <div style={{ display: "flex", gap: 6 }}>
+                            {["need", "want", "saving"].map((nat) => (
+                              <button
+                                key={nat}
+                                type="button"
+                                onClick={() => setDraftNature(nat)}
+                                style={{
+                                  flex: 1,
+                                  padding: "6px 4px",
+                                  borderRadius: 8,
+                                  fontSize: 11.5,
+                                  fontWeight: draftNature === nat ? 700 : 500,
+                                  border: draftNature === nat ? `1.5px solid ${T.teal}` : `1px solid ${T.border}`,
+                                  background: draftNature === nat ? T.tealDark : T.paper,
+                                  color: draftNature === nat ? "#F1EEE3" : T.ink,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                {NATURE_LABELS[nat].label}
+                              </button>
+                            ))}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleAddChipDraft}
+                            className="btn-teal"
+                            style={{
+                              background: T.teal,
+                              color: "#FFF",
+                              border: "none",
+                              borderRadius: 9,
+                              padding: "8px 0",
+                              fontSize: 12.5,
+                              fontWeight: 700,
+                              cursor: "pointer",
+                            }}
+                          >
+                            Đưa vào danh sách giữ chỗ
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
               )}
             </div>
 
-            {surveyStep === 2 && (
+            {/* Chỉ hiển thị thanh nút đáy (Quay lại & Lưu giữ chỗ) khi đã hoàn tất cả 3 nhóm */}
+            {surveyStep === 2 && surveyGroupStep === 3 && (
               <div
                 style={{
                   padding: "10px 14px",
@@ -1124,7 +1399,10 @@ export default function VirtualDeductionsSection({
               >
                 <button
                   type="button"
-                  onClick={() => setSurveyStep(1)}
+                  onClick={() => {
+                    setCustomMode(false);
+                    setSurveyGroupStep(2);
+                  }}
                   style={{
                     padding: "10px 14px",
                     borderRadius: 10,
