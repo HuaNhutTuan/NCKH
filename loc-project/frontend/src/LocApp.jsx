@@ -15,7 +15,7 @@ import {
   SwitchCamera, RotateCcw, Upload, Brain, Bell,
 } from "lucide-react";
 import { useAuth } from "./AuthContext";
-import { transactionsApi, budgetsApi, chatApi, multimodalApi, settingsApi, knowledgeApi, personalizationApi, remindersApi, weeklyReportsApi } from "./api";
+import { transactionsApi, budgetsApi, chatApi, multimodalApi, settingsApi, knowledgeApi, personalizationApi, remindersApi, weeklyReportsApi, virtualDeductionsApi } from "./api";
 import Toast from "./components/ui/Toast";
 import ConfirmModal from "./components/ui/ConfirmModal";
 import OnboardingModal from "./components/onboarding/OnboardingModal";
@@ -25,6 +25,7 @@ import LearnTab from "./components/learn/LearnTab";
 import WeeklyReportContent from "./components/weekly/WeeklyReportContent";
 import WeeklyFocusModal from "./components/weekly/WeeklyFocusModal";
 import TesterSandbox from "./components/weekly/TesterSandbox";
+import VirtualDeductionsSection from "./components/budget/VirtualDeductionsSection";
 import {
   isMondayInVN,
   getLastCompletedWeekId,
@@ -214,6 +215,8 @@ export default function LocApp() {
   const [editingTx, setEditingTx] = useState(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [weeklyReportRecords, setWeeklyReportRecords] = useState({});
+  const [virtualDeductions, setVirtualDeductions] = useState([]);
+  const [recurringAiState, setRecurringAiState] = useState(null);
   const [weeklyFocusOpen, setWeeklyFocusOpen] = useState(false);
   const [showSandbox, setShowSandbox] = useState(false);
   const homeTapRef = useRef({ count: 0, timer: null });
@@ -230,8 +233,9 @@ export default function LocApp() {
       settingsApi.get(token),
       remindersApi.status(token).catch(() => null),
       weeklyReportsApi.list(token).catch(() => ({ reports: [] })),
+      virtualDeductionsApi.list(token).catch(() => ({ deductions: [], ai_state: null })),
     ])
-      .then(([txData, budgetData, settingsData, reminderData, weeklyData]) => {
+      .then(([txData, budgetData, settingsData, reminderData, weeklyData, virtualData]) => {
         if (cancelled) return;
         const loadedTxs = txData.transactions.map((t) => {
           let cleanDate = t.date;
@@ -249,6 +253,7 @@ export default function LocApp() {
             date: cleanDate,
             transaction_date: t.transaction_date || cleanDate,
             logged_date: t.logged_date || cleanDate,
+            is_virtual_deduction: Boolean(t.is_virtual_deduction),
           };
         });
         setTransactions(loadedTxs);
@@ -265,6 +270,12 @@ export default function LocApp() {
             map[r.week_id] = { acknowledged: Boolean(r.acknowledged), insights: r.insights || null };
           });
           setWeeklyReportRecords(map);
+        }
+        if (virtualData?.deductions) {
+          setVirtualDeductions(virtualData.deductions);
+        }
+        if (virtualData?.ai_state) {
+          setRecurringAiState(virtualData.ai_state);
         }
 
         // Tự động mở Onboarding nếu người dùng mới chưa có giao dịch nào
@@ -414,17 +425,27 @@ export default function LocApp() {
     const daysRemaining = Math.max(1, Math.round(diffMs / (1000 * 3600 * 24)));
 
     const today = todayStr();
+    // Chi tiêu phát sinh hôm nay (loại trừ khoản chi từ Khấu trừ ảo để không làm tụt Hạn mức ngày)
     const todayExpenses = transactions
-      .filter((t) => t.type === "expense" && t.date === today)
+      .filter((t) => t.type === "expense" && t.date === today && !t.is_virtual_deduction)
       .reduce((s, t) => s + t.amount, 0);
 
-    // Tiền khả dụng = Số dư - Quỹ dự phòng khẩn cấp
+    // Lớp 1: Số dư khả dụng trước khấu trừ ảo = Số dư - Quỹ dự phòng khẩn cấp
     const usableBalance = Math.max(0, stats.balance - emergencyReserve);
-    // Tổng ngân sách phân bổ cho các ngày còn lại của chu kỳ (đã cộng lại khoản chi hôm nay)
-    const totalAllocated = usableBalance + todayExpenses;
-    const dailyLimit = Math.max(0, Math.round(totalAllocated / daysRemaining));
-    const remainingToday = dailyLimit - todayExpenses;
-    const isOverBudget = remainingToday < 0;
+    // Tổng khấu trừ ảo = Tổng các khoản cố định đang ở trạng thái 'reserved' (Đang giữ chỗ)
+    const virtualReserved = virtualDeductions
+      .filter((d) => d.status === "reserved")
+      .reduce((s, d) => s + (Number(d.expected_amount) || 0), 0);
+
+    const isVirtualOverBudget = virtualReserved > usableBalance;
+    // Lớp 2: Ngân sách khả dụng thực tế = Total_Budget - Virtual_Reserved
+    const actualAvailable = Math.max(0, usableBalance - virtualReserved);
+
+    // Tổng ngân sách phân bổ cho các ngày còn lại của chu kỳ (đã cộng lại khoản chi phát sinh hôm nay)
+    const totalAllocated = isVirtualOverBudget ? 0 : (actualAvailable + todayExpenses);
+    const dailyLimit = isVirtualOverBudget ? 0 : Math.max(0, Math.round(totalAllocated / daysRemaining));
+    const remainingToday = isVirtualOverBudget ? 0 : (dailyLimit - todayExpenses);
+    const isOverBudget = !isVirtualOverBudget && remainingToday < 0;
     const overAmount = isOverBudget ? Math.abs(remainingToday) : 0;
     const percentSpent = dailyLimit > 0 ? Math.min(100, Math.round((todayExpenses / dailyLimit) * 100)) : (todayExpenses > 0 ? 100 : 0);
 
@@ -441,8 +462,12 @@ export default function LocApp() {
       nextPaydayStr,
       emergencyReserve,
       payday,
+      usableBalance,
+      virtualReserved,
+      actualAvailable,
+      isVirtualOverBudget,
     };
-  }, [transactions, stats.balance, userSettings]);
+  }, [transactions, stats.balance, userSettings, virtualDeductions]);
 
   // ---------- Báo cáo tóm tắt tuần (Pop-up Sáng Thứ Hai) ----------
   const currentWeekId = useMemo(() => getMondayOfWeek(getTodayVN()), []);
@@ -611,7 +636,20 @@ export default function LocApp() {
         ...prev,
         settings: { ...prev.settings, consecutive_ignored_days: 0 },
       } : prev);
-      setToast({ message: `Đã lưu giao dịch: ${fmtVND(amt)}!`, type: "success" });
+      if (form.type === "income" && virtualDeductions.length === 0) {
+        setToast({
+          message: "Bạn vừa nhận thu nhập mới, thiết lập Khấu trừ ảo ngay?",
+          type: "info",
+          undoLabel: "Thiết lập",
+          duration: 6000,
+          onUndo: () => {
+            setPreviousTab(tab);
+            setTab("budget");
+          },
+        });
+      } else {
+        setToast({ message: `Đã lưu giao dịch: ${fmtVND(amt)}!`, type: "success" });
+      }
     } catch (err) {
       setToast({ message: err.message, type: "error" });
     }
@@ -1056,6 +1094,24 @@ export default function LocApp() {
                   userSettings={userSettings}
                   onUpdateSettings={updateSettings}
                   safeToSpend={safeToSpend}
+                  token={token}
+                  userId={user?.id}
+                  transactions={transactions}
+                  virtualDeductions={virtualDeductions}
+                  setVirtualDeductions={setVirtualDeductions}
+                  recurringAiState={recurringAiState}
+                  onVirtualTxCreated={(tx) => {
+                    setTransactions((prev) => [
+                      {
+                        ...tx,
+                        cat: tx.category,
+                        amount: Number(tx.amount),
+                        is_virtual_deduction: true,
+                      },
+                      ...prev,
+                    ]);
+                  }}
+                  onToast={setToast}
                 />
               </div>
             )}
@@ -1561,6 +1617,12 @@ function HomeTab({ stats, pieData, overBudgetCats, onAdd, onOpenVoice, onOpenIma
             <span>Đã chi: {fmtVND(safeToSpend?.todayExpenses || 0)} / {fmtVND(safeToSpend?.dailyLimit || 0)}</span>
             <span>⏳ Còn {safeToSpend?.daysRemaining} ngày ({safeToSpend?.nextPaydayStr})</span>
           </div>
+
+          {safeToSpend?.virtualReserved > 0 && (
+            <div style={{ marginTop: 5, paddingTop: 5, borderTop: "1px dashed rgba(255,255,255,0.14)", fontSize: 10.5, color: "#FDE68A", opacity: 0.92 }}>
+              Đã giữ chỗ {fmtVND(safeToSpend.virtualReserved)} chi cố định
+            </div>
+          )}
         </div>
       </div>
 
@@ -2622,7 +2684,22 @@ function TransactionsTab({
 }
 
 // ---------------- Budget ----------------
-function BudgetTab({ budgets, onUpdateBudget, byCat, userSettings, onUpdateSettings, safeToSpend }) {
+function BudgetTab({
+  budgets,
+  onUpdateBudget,
+  byCat,
+  userSettings,
+  onUpdateSettings,
+  safeToSpend,
+  token,
+  userId,
+  transactions,
+  virtualDeductions,
+  setVirtualDeductions,
+  recurringAiState,
+  onVirtualTxCreated,
+  onToast,
+}) {
   const [editing, setEditing] = useState(null);
   const [draft, setDraft] = useState("");
 
@@ -2641,6 +2718,19 @@ function BudgetTab({ budgets, onUpdateBudget, byCat, userSettings, onUpdateSetti
 
   return (
     <div>
+      {/* Khu vực Khấu trừ ảo (Khoản cố định) & AI phát hiện khoản chi định kỳ */}
+      <VirtualDeductionsSection
+        token={token}
+        userId={userId}
+        transactions={transactions}
+        virtualDeductions={virtualDeductions}
+        setVirtualDeductions={setVirtualDeductions}
+        safeToSpend={safeToSpend}
+        recurringAiState={recurringAiState}
+        onVirtualTxCreated={onVirtualTxCreated}
+        onToast={onToast}
+      />
+
       {/* Thẻ Cấu hình Safe-to-Spend */}
       <div style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 14, padding: "14px 16px", marginTop: 12, marginBottom: 18 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6 }}>

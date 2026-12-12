@@ -13,6 +13,7 @@ const knowledgeRoutes = require("./routes/knowledge");
 const personalizationRoutes = require("./routes/personalization");
 const remindersRoutes = require("./routes/reminders");
 const weeklyReportRoutes = require("./routes/weeklyReports");
+const virtualDeductionsRoutes = require("./routes/virtualDeductions");
 
 const path = require("path");
 const fs = require("fs");
@@ -105,6 +106,7 @@ app.use("/api/knowledge", knowledgeRoutes);
 app.use("/api/personalization", personalizationRoutes);
 app.use("/api/reminders", remindersRoutes);
 app.use("/api/weekly-reports", weeklyReportRoutes);
+app.use("/api/virtual-deductions", virtualDeductionsRoutes);
 
 // Phục vụ các file tĩnh của Frontend (từ public hoặc ../frontend/dist)
 const publicPath = path.join(__dirname, "public");

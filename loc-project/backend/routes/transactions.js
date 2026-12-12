@@ -11,6 +11,7 @@ router.get("/", async (req, res) => {
   try {
     const [rows] = await pool.query(
       `SELECT id, type, category, amount, note, COALESCE(nature, 'need') AS nature,
+              COALESCE(is_virtual_deduction, 0) AS is_virtual_deduction,
               DATE_FORMAT(tx_date, '%Y-%m-%d') AS date,
               DATE_FORMAT(tx_date, '%Y-%m-%d') AS transaction_date,
               DATE_FORMAT(COALESCE(logged_date, DATE(CONVERT_TZ(created_at, '+00:00', '+07:00')), tx_date), '%Y-%m-%d') AS logged_date
@@ -27,7 +28,8 @@ router.get("/", async (req, res) => {
 // POST /api/transactions — thêm giao dịch mới
 router.post("/", async (req, res) => {
   try {
-    const { type, category, amount, note, date, transaction_date, nature } = req.body;
+    const { type, category, amount, note, date, transaction_date, nature, is_virtual_deduction } = req.body;
+    const isVirtualFlag = is_virtual_deduction ? 1 : 0;
 
     if (!["income", "expense"].includes(type)) {
       return res.status(400).json({ error: "Loại giao dịch không hợp lệ." });
@@ -57,8 +59,8 @@ router.post("/", async (req, res) => {
     }
 
     const [result] = await pool.query(
-      "INSERT INTO transactions (user_id, type, category, amount, note, nature, tx_date, logged_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      [req.userId, type, category, amount, note || "", txNature, txDate, loggedDate]
+      "INSERT INTO transactions (user_id, type, category, amount, note, nature, tx_date, logged_date, is_virtual_deduction) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      [req.userId, type, category, amount, note || "", txNature, txDate, loggedDate, isVirtualFlag]
     );
 
     // Âm thầm ghi nhận thời điểm tạo giao dịch cho HabitSchedulerAI (không chặn response)
@@ -81,6 +83,7 @@ router.post("/", async (req, res) => {
         date: txDate,
         transaction_date: txDate,
         logged_date: loggedDate,
+        is_virtual_deduction: Boolean(isVirtualFlag),
       },
     });
   } catch (err) {
@@ -92,7 +95,8 @@ router.post("/", async (req, res) => {
 // PUT /api/transactions/:id — cập nhật giao dịch (không cho phép sửa logged_date)
 router.put("/:id", async (req, res) => {
   try {
-    const { type, category, amount, note, date, transaction_date, nature } = req.body;
+    const { type, category, amount, note, date, transaction_date, nature, is_virtual_deduction } = req.body;
+    const isVirtualFlag = is_virtual_deduction ? 1 : 0;
 
     if (type && !["income", "expense"].includes(type)) {
       return res.status(400).json({ error: "Loại giao dịch không hợp lệ." });

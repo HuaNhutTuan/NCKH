@@ -132,6 +132,48 @@ async function initDB() {
       await conn.query("ALTER TABLE transactions ADD COLUMN logged_date DATE DEFAULT NULL");
     } catch (e) { /* Đã có cột */ }
 
+    // Bổ sung cột is_virtual_deduction để đánh dấu giao dịch tạo từ Khấu trừ ảo
+    try {
+      await conn.query("ALTER TABLE transactions ADD COLUMN is_virtual_deduction TINYINT(1) DEFAULT 0");
+    } catch (e) { /* Đã có cột */ }
+
+    // Bảng Khấu trừ ảo (Khoản chi cố định sinh viên)
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS virtual_deductions (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        name VARCHAR(120) NOT NULL,
+        category VARCHAR(50) DEFAULT 'housing',
+        expected_amount DECIMAL(14,2) NOT NULL,
+        due_day INT NOT NULL DEFAULT 1,
+        nature VARCHAR(20) DEFAULT 'need',
+        housing_context VARCHAR(30) DEFAULT NULL,
+        is_recurring TINYINT(1) DEFAULT 1,
+        status ENUM('reserved','paid') DEFAULT 'reserved',
+        cycle_month VARCHAR(7) NOT NULL,
+        paid_amount DECIMAL(14,2) DEFAULT NULL,
+        paid_at DATE DEFAULT NULL,
+        tx_id INT DEFAULT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        INDEX idx_user_cycle (user_id, cycle_month)
+      ) ENGINE=InnoDB;
+    `);
+
+    // Bảng lưu cache & danh sách bỏ qua cho RecurringExpenseDetectorAI
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS recurring_ai_state (
+        user_id INT PRIMARY KEY,
+        suggestions_json MEDIUMTEXT DEFAULT NULL,
+        dismissed_json MEDIUMTEXT DEFAULT NULL,
+        last_tx_count INT DEFAULT 0,
+        last_scanned_at DATETIME DEFAULT NULL,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB;
+    `);
+
     // Bảng cơ sở tri thức dùng chung (Knowledge Base cho Chat Box AI)
     await conn.query(`
       CREATE TABLE IF NOT EXISTS knowledge_base (

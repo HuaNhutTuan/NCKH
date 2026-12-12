@@ -197,4 +197,20 @@ export const weeklyReportsApi = {
     }),
 };
 
+export const virtualDeductionsApi = {
+  list: (token) => request("/virtual-deductions", { token }),
+  create: (token, payload) =>
+    request("/virtual-deductions", { method: "POST", token, body: payload }),
+  update: (token, id, payload) =>
+    request(`/virtual-deductions/${id}`, { method: "PUT", token, body: payload }),
+  remove: (token, id) =>
+    request(`/virtual-deductions/${id}`, { method: "DELETE", token }),
+  pay: (token, id, actual_amount) =>
+    request(`/virtual-deductions/${id}/pay`, { method: "POST", token, body: { actual_amount } }),
+  detectAI: (token, payload) =>
+    request("/virtual-deductions/detect-ai", { method: "POST", token, body: payload }),
+  dismissAI: (token, { id, name }) =>
+    request("/virtual-deductions/dismiss-ai", { method: "POST", token, body: { id, name } }),
+};
+
 
