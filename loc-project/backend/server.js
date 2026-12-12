@@ -11,6 +11,7 @@ const multimodalRoutes = require("./routes/multimodal");
 const settingsRoutes = require("./routes/settings");
 const knowledgeRoutes = require("./routes/knowledge");
 const personalizationRoutes = require("./routes/personalization");
+const remindersRoutes = require("./routes/reminders");
 
 const path = require("path");
 const fs = require("fs");
@@ -101,6 +102,7 @@ app.use("/api/multimodal", multimodalRoutes);
 app.use("/api/settings", settingsRoutes);
 app.use("/api/knowledge", knowledgeRoutes);
 app.use("/api/personalization", personalizationRoutes);
+app.use("/api/reminders", remindersRoutes);
 
 // Phục vụ các file tĩnh của Frontend (từ public hoặc ../frontend/dist)
 const publicPath = path.join(__dirname, "public");

@@ -12,10 +12,10 @@ import {
   ShieldCheck, ShieldAlert, Settings, Calendar, Info, Search, Pencil, User,
   Eye, EyeOff, ChevronDown, ChevronUp, Check,
   HelpCircle, MoreVertical, Globe, ChevronsRight, Car, Receipt,
-  SwitchCamera, RotateCcw, Upload, Brain,
+  SwitchCamera, RotateCcw, Upload, Brain, Bell,
 } from "lucide-react";
 import { useAuth } from "./AuthContext";
-import { transactionsApi, budgetsApi, chatApi, multimodalApi, settingsApi, knowledgeApi, personalizationApi } from "./api";
+import { transactionsApi, budgetsApi, chatApi, multimodalApi, settingsApi, knowledgeApi, personalizationApi, remindersApi } from "./api";
 import Toast from "./components/ui/Toast";
 import ConfirmModal from "./components/ui/ConfirmModal";
 import OnboardingModal from "./components/onboarding/OnboardingModal";
@@ -23,6 +23,13 @@ import EditTxModal from "./components/modals/EditTxModal";
 import ProfileModal from "./components/ui/ProfileModal";
 import LearnTab from "./components/learn/LearnTab";
 import { formatThousands, parseThousands, handleNumericChange } from "./utils/format";
+import {
+  registerServiceWorker,
+  requestNotificationPermission,
+  evaluateAndScheduleReminders,
+  cancelAllReminders,
+  markSlotSent,
+} from "./utils/smartReminder";
 import tuanAvatar from "./assets/tuan_avatar.jpg";
 
 // ---------- Design tokens (ledger / student notebook theme) ----------
@@ -177,6 +184,7 @@ export default function LocApp() {
   const [transactions, setTransactions] = useState([]);
   const [budgets, setBudgets] = useState({});
   const [userSettings, setUserSettings] = useState({ payday_day: 1, emergency_reserve: 0 });
+  const [reminderState, setReminderState] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
   const [dataLoading, setDataLoading] = useState(true);
   const [showAdd, setShowAdd] = useState(false);
@@ -193,12 +201,17 @@ export default function LocApp() {
   const [toast, setToast] = useState(null);
   const [confirmModal, setConfirmModal] = useState({ isOpen: false, title: "", message: "", confirmText: "Đồng ý", onConfirm: null, isDanger: false });
 
-  // Tải giao dịch + ngân sách + cài đặt Safe-to-Spend của tài khoản đang đăng nhập
+  // Tải giao dịch + ngân sách + cài đặt Safe-to-Spend + cài đặt nhắc nhở thông minh
   useEffect(() => {
     let cancelled = false;
     setDataLoading(true);
-    Promise.all([transactionsApi.list(token), budgetsApi.list(token), settingsApi.get(token)])
-      .then(([txData, budgetData, settingsData]) => {
+    Promise.all([
+      transactionsApi.list(token),
+      budgetsApi.list(token),
+      settingsApi.get(token),
+      remindersApi.status(token).catch(() => null),
+    ])
+      .then(([txData, budgetData, settingsData, reminderData]) => {
         if (cancelled) return;
         const loadedTxs = txData.transactions.map((t) => {
           let cleanDate = t.date;
@@ -215,6 +228,9 @@ export default function LocApp() {
         if (settingsData?.settings) {
           setUserSettings(settingsData.settings);
         }
+        if (reminderData) {
+          setReminderState(reminderData);
+        }
 
         // Tự động mở Onboarding nếu người dùng mới chưa có giao dịch nào
         if (loadedTxs.length === 0 && (!settingsData?.settings || (Number(settingsData.settings.emergency_reserve) === 0 && settingsData.settings.payday_day === 1))) {
@@ -225,6 +241,57 @@ export default function LocApp() {
       .finally(() => !cancelled && setDataLoading(false));
     return () => { cancelled = true; };
   }, [token]);
+
+  // Đăng ký Service Worker & xử lý điều hướng khi chạm vào Web Notification (?action=add)
+  useEffect(() => {
+    registerServiceWorker();
+
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("action") === "add") {
+        openAddModal("manual");
+        window.history.replaceState({}, "", window.location.pathname || "/");
+        if (token) {
+          remindersApi.reportInteraction(token, "interacted").catch(() => {});
+        }
+      }
+    } catch {}
+
+    const handleSwMessage = (event) => {
+      const msg = event.data || {};
+      if (msg.type === "OPEN_ADD_TX") {
+        openAddModal("manual");
+        if (token) {
+          remindersApi.reportInteraction(token, "interacted").catch(() => {});
+        }
+      } else if (msg.type === "REMINDER_SENT" && msg.dateStr && msg.slot) {
+        markSlotSent(msg.dateStr, msg.slot);
+      }
+    };
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener("message", handleSwMessage);
+    }
+    return () => {
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener("message", handleSwMessage);
+      }
+    };
+  }, [token]);
+
+  // Đánh giá trạng thái Recovery Mode / Ngủ đông & tự hủy khi đã có giao dịch
+  useEffect(() => {
+    if (dataLoading || !token || !reminderState) return;
+    evaluateAndScheduleReminders({ token, transactions, reminderState });
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        evaluateAndScheduleReminders({ token, transactions, reminderState });
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => document.removeEventListener("visibilitychange", handleVisibility);
+  }, [dataLoading, token, transactions, reminderState]);
 
   const [messages, setMessages] = useState([
     {
@@ -343,12 +410,16 @@ export default function LocApp() {
   }, [transactions, stats.balance, userSettings]);
 
   // ---------- actions ----------
-  async function updateSettings(newSettings) {
+  async function updateSettings(newSettings, reminderPayload = null) {
     try {
       const res = await settingsApi.update(token, newSettings);
       setUserSettings(res.settings);
+      if (reminderPayload) {
+        const remRes = await remindersApi.updateSettings(token, reminderPayload);
+        setReminderState(remRes);
+      }
       setShowSettings(false);
-      setToast({ message: "Đã lưu cài đặt hạn mức Safe-to-Spend!", type: "success" });
+      setToast({ message: "Đã lưu cài đặt!", type: "success" });
     } catch (err) {
       setToast({ message: "Không thể lưu cài đặt: " + err.message, type: "error" });
     }
@@ -410,6 +481,12 @@ export default function LocApp() {
       setTransactions((prev) => [{ ...transaction, cat: transaction.category, nature: transaction.nature || txNature, amount: Number(transaction.amount) }, ...prev]);
       setForm({ type: "expense", cat: "", nature: "need", amount: "", note: "", date: todayStr() });
       setShowAdd(false);
+      // Auto-Stop: Lập tức hủy toàn bộ mốc nhắc nhở còn lại trong ngày khi đã ghi giao dịch
+      cancelAllReminders();
+      setReminderState((prev) => prev ? {
+        ...prev,
+        settings: { ...prev.settings, consecutive_ignored_days: 0 },
+      } : prev);
       setToast({ message: `Đã lưu giao dịch: ${fmtVND(amt)}!`, type: "success" });
     } catch (err) {
       setToast({ message: err.message, type: "error" });
@@ -458,6 +535,11 @@ export default function LocApp() {
     if (results.length > 0) {
       setTransactions((prev) => [...results.reverse(), ...prev]);
       setShowAdd(false);
+      cancelAllReminders();
+      setReminderState((prev) => prev ? {
+        ...prev,
+        settings: { ...prev.settings, consecutive_ignored_days: 0 },
+      } : prev);
       setToast({
         message: `Đã ghi nhận ${results.length} giao dịch!`,
         type: "success",
@@ -972,13 +1054,13 @@ export default function LocApp() {
           />
         )}
 
-        {/* Modal: Cài đặt Safe-to-Spend */}
+        {/* Modal: Cài đặt */}
         {showSettings && (
           <SafeToSpendSettingsModal
             userSettings={userSettings}
+            reminderSettings={reminderState?.settings}
             onClose={() => setShowSettings(false)}
             onSave={updateSettings}
-            safeToSpend={safeToSpend}
           />
         )}
 
@@ -4716,19 +4798,47 @@ function SafeToSpendForm({ userSettings, onUpdateSettings }) {
   );
 }
 
-// ── Safe-to-Spend Quick Settings Modal (opened from HomeTab) ──────────────────
-function SafeToSpendSettingsModal({ userSettings, onClose, onSave }) {
+// ── Cài đặt (Safe-to-Spend & Nhắc nhở ghi chép thông minh) ────────────────────
+function SafeToSpendSettingsModal({ userSettings, reminderSettings, onClose, onSave }) {
   const [payday, setPayday] = useState(userSettings?.payday_day || 1);
   const [reserve, setReserve] = useState(formatThousands(userSettings?.emergency_reserve || 0));
 
+  const [remEnabled, setRemEnabled] = useState(Boolean(reminderSettings?.enabled));
+  const [aiAutoAdjust, setAiAutoAdjust] = useState(reminderSettings?.ai_auto_adjust !== false);
+  const [morningTime, setMorningTime] = useState(reminderSettings?.morning_time || "08:45");
+  const [morningEnabled, setMorningEnabled] = useState(reminderSettings?.morning_enabled !== false);
+  const [noonTime, setNoonTime] = useState(reminderSettings?.noon_time || "12:45");
+  const [noonEnabled, setNoonEnabled] = useState(reminderSettings?.noon_enabled !== false);
+  const [eveningTime, setEveningTime] = useState(reminderSettings?.evening_time || "19:45");
+  const [eveningEnabled, setEveningEnabled] = useState(reminderSettings?.evening_enabled !== false);
+  const [permError, setPermError] = useState("");
+
+  async function handleToggleReminder(checked) {
+    setPermError("");
+    if (checked) {
+      const perm = await requestNotificationPermission();
+      if (perm === "unsupported") {
+        setPermError("Trình duyệt hiện tại không hỗ trợ Web Notification.");
+        setRemEnabled(false);
+        return;
+      }
+      if (perm !== "granted") {
+        setPermError("Bạn chưa cấp quyền thông báo trong trình duyệt.");
+        setRemEnabled(false);
+        return;
+      }
+    }
+    setRemEnabled(checked);
+  }
+
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(32, 48, 44, 0.7)", backdropFilter: "blur(3px)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 10000, padding: 16 }}>
-      <div style={{ width: "100%", maxWidth: 380, background: T.paper, borderRadius: 18, border: `1px solid ${T.border}`, padding: "20px 18px", boxShadow: "0 12px 32px rgba(0,0,0,0.25)" }}>
+      <div style={{ width: "100%", maxWidth: 380, maxHeight: "88vh", overflowY: "auto", background: T.paper, borderRadius: 18, border: `1px solid ${T.border}`, padding: "20px 18px", boxShadow: "0 12px 32px rgba(0,0,0,0.25)" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <ShieldCheck size={18} color={T.teal} />
             <span style={{ fontSize: 15, fontWeight: 700, fontFamily: "'Space Grotesk',sans-serif", color: T.tealDark }}>
-              Cài đặt Safe-to-Spend
+              Cài đặt
             </span>
           </div>
           <button onClick={onClose} style={{ background: "none", border: "none", cursor: "pointer", color: T.inkSoft, padding: 2 }}>
@@ -4761,7 +4871,7 @@ function SafeToSpendSettingsModal({ userSettings, onClose, onSave }) {
           </div>
         </div>
 
-        <div style={{ marginBottom: 16 }}>
+        <div style={{ marginBottom: 14 }}>
           <label style={{ display: "block", fontSize: 12, fontWeight: 600, color: T.ink, marginBottom: 4 }}>
             Quỹ dự phòng khẩn cấp giữ lại:
           </label>
@@ -4778,6 +4888,81 @@ function SafeToSpendSettingsModal({ userSettings, onClose, onSave }) {
           </div>
         </div>
 
+        {/* Mục tối giản: Nhắc nhở ghi chép thông minh */}
+        <div style={{ borderTop: `1px dashed ${T.border}`, paddingTop: 12, marginBottom: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 8 }}>
+            <Bell size={14} color={T.teal} />
+            <span style={{ fontSize: 12.5, fontWeight: 700, color: T.tealDark }}>
+              Nhắc nhở ghi chép khi bỏ lỡ
+            </span>
+          </div>
+
+          <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12, color: T.ink, marginBottom: 8, cursor: "pointer" }}>
+            <span>Bật thông báo Web Notification</span>
+            <input
+              type="checkbox"
+              checked={remEnabled}
+              onChange={(e) => handleToggleReminder(e.target.checked)}
+              style={{ accentColor: T.teal, width: 16, height: 16, cursor: "pointer" }}
+            />
+          </label>
+
+          {permError && (
+            <div style={{ fontSize: 11, color: T.brick, marginBottom: 8 }}>{permError}</div>
+          )}
+
+          <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12, color: T.ink, marginBottom: 10, cursor: "pointer" }}>
+            <span>AI tự chỉnh giờ nhắc theo thói quen</span>
+            <input
+              type="checkbox"
+              checked={aiAutoAdjust}
+              onChange={(e) => setAiAutoAdjust(e.target.checked)}
+              style={{ accentColor: T.teal, width: 16, height: 16, cursor: "pointer" }}
+            />
+          </label>
+
+          <div style={{ fontSize: 11, color: T.inkSoft, marginBottom: 6 }}>
+            Khung giờ nhắc dự phòng (chỉ gửi khi hôm qua chưa ghi):
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
+            {[
+              { label: "Sáng", enabled: morningEnabled, setEnabled: setMorningEnabled, time: morningTime, setTime: setMorningTime },
+              { label: "Trưa", enabled: noonEnabled, setEnabled: setNoonEnabled, time: noonTime, setTime: setNoonTime },
+              { label: "Tối", enabled: eveningEnabled, setEnabled: setEveningEnabled, time: eveningTime, setTime: setEveningTime },
+            ].map((slot) => (
+              <div key={slot.label} style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 8, padding: "6px 7px" }}>
+                <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11, fontWeight: 600, color: T.ink, marginBottom: 4, cursor: "pointer" }}>
+                  <span>{slot.label}</span>
+                  <input
+                    type="checkbox"
+                    checked={slot.enabled}
+                    onChange={(e) => slot.setEnabled(e.target.checked)}
+                    style={{ accentColor: T.teal, cursor: "pointer" }}
+                  />
+                </label>
+                <input
+                  type="time"
+                  min="07:00"
+                  max="22:29"
+                  value={slot.time}
+                  disabled={!slot.enabled}
+                  onChange={(e) => slot.setTime(e.target.value)}
+                  style={{
+                    width: "100%",
+                    fontSize: 11.5,
+                    padding: "3px 4px",
+                    borderRadius: 6,
+                    border: `1px solid ${T.border}`,
+                    background: slot.enabled ? T.paper : "#EAE6DA",
+                    color: T.ink,
+                  }}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+
         <div style={{ display: "flex", gap: 8 }}>
           <button
             onClick={onClose}
@@ -4786,7 +4971,21 @@ function SafeToSpendSettingsModal({ userSettings, onClose, onSave }) {
             Hủy
           </button>
           <button
-            onClick={() => onSave({ payday_day: payday, emergency_reserve: parseThousands(reserve) })}
+            onClick={() =>
+              onSave(
+                { payday_day: payday, emergency_reserve: parseThousands(reserve) },
+                {
+                  enabled: remEnabled,
+                  ai_auto_adjust: aiAutoAdjust,
+                  morning_time: morningTime,
+                  morning_enabled: morningEnabled,
+                  noon_time: noonTime,
+                  noon_enabled: noonEnabled,
+                  evening_time: eveningTime,
+                  evening_enabled: eveningEnabled,
+                }
+              )
+            }
             style={{ flex: 1.5, padding: "9px 0", borderRadius: 8, border: "none", background: T.teal, fontSize: 12.5, fontWeight: 600, color: "#fff", cursor: "pointer" }}
           >
             Lưu cài đặt

@@ -1,6 +1,7 @@
 const express = require("express");
 const pool = require("../db");
 const { requireAuth } = require("../middleware/auth");
+const { logTransactionTime } = require("../services/habitSchedulerAI");
 
 const router = express.Router();
 router.use(requireAuth); // mọi route bên dưới đều yêu cầu đăng nhập
@@ -52,6 +53,15 @@ router.post("/", async (req, res) => {
       "INSERT INTO transactions (user_id, type, category, amount, note, nature, tx_date) VALUES (?, ?, ?, ?, ?, ?, ?)",
       [req.userId, type, category, amount, note || "", txNature, txDate]
     );
+
+    // Âm thầm ghi nhận thời điểm tạo giao dịch cho HabitSchedulerAI (không chặn response)
+    setImmediate(() => {
+      logTransactionTime(req.userId, {
+        transactionId: result.insertId,
+        category,
+        txDate,
+      }).catch(() => {});
+    });
 
     res.status(201).json({
       transaction: { id: result.insertId, type, category, amount: Number(amount), note: note || "", nature: txNature, date: txDate },

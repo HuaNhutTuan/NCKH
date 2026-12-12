@@ -143,6 +143,16 @@ export const settingsApi = {
     request("/settings", { method: "PUT", token, body: settings }),
 };
 
+export const remindersApi = {
+  status: (token) => request("/reminders/status", { token }),
+  updateSettings: (token, settings) =>
+    request("/reminders/settings", { method: "PUT", token, body: settings }),
+  analyze: (token) =>
+    request("/reminders/analyze", { method: "POST", token }),
+  reportInteraction: (token, action) =>
+    request("/reminders/interaction", { method: "POST", token, body: { action } }),
+};
+
 export const personalizationApi = {
   get: (token) => request("/personalization", { token }),
   updateProfile: (token, profile) =>
