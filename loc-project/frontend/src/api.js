@@ -185,4 +185,16 @@ export const knowledgeApi = {
   remove: (token, id) => request(`/knowledge/${id}`, { method: "DELETE", token }),
 };
 
+export const weeklyReportsApi = {
+  list: (token) => request("/weekly-reports", { token }),
+  acknowledge: (token, week_id) =>
+    request("/weekly-reports/acknowledge", { method: "POST", token, body: { week_id } }),
+  getInsights: (token, { week_id, summary, forceRefresh = false }) =>
+    request("/weekly-reports/insights", {
+      method: "POST",
+      token,
+      body: { week_id, summary, forceRefresh },
+    }),
+};
+
 

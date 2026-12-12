@@ -15,13 +15,25 @@ import {
   SwitchCamera, RotateCcw, Upload, Brain, Bell,
 } from "lucide-react";
 import { useAuth } from "./AuthContext";
-import { transactionsApi, budgetsApi, chatApi, multimodalApi, settingsApi, knowledgeApi, personalizationApi, remindersApi } from "./api";
+import { transactionsApi, budgetsApi, chatApi, multimodalApi, settingsApi, knowledgeApi, personalizationApi, remindersApi, weeklyReportsApi } from "./api";
 import Toast from "./components/ui/Toast";
 import ConfirmModal from "./components/ui/ConfirmModal";
 import OnboardingModal from "./components/onboarding/OnboardingModal";
 import EditTxModal from "./components/modals/EditTxModal";
 import ProfileModal from "./components/ui/ProfileModal";
 import LearnTab from "./components/learn/LearnTab";
+import WeeklyReportContent from "./components/weekly/WeeklyReportContent";
+import WeeklyFocusModal from "./components/weekly/WeeklyFocusModal";
+import {
+  isMondayInVN,
+  getLastCompletedWeekId,
+  getMondayOfWeek,
+  getTodayVN,
+  getLocalAck,
+  setLocalAck,
+  computeWeeklyReport,
+  getAvailableWeeks,
+} from "./utils/weeklyReport";
 import { formatThousands, parseThousands, handleNumericChange } from "./utils/format";
 import {
   registerServiceWorker,
@@ -198,6 +210,8 @@ export default function LocApp() {
   };
   const [editingTx, setEditingTx] = useState(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const [weeklyReportRecords, setWeeklyReportRecords] = useState({});
+  const [weeklyFocusOpen, setWeeklyFocusOpen] = useState(false);
   const [toast, setToast] = useState(null);
   const [confirmModal, setConfirmModal] = useState({ isOpen: false, title: "", message: "", confirmText: "Đồng ý", onConfirm: null, isDanger: false });
 
@@ -210,8 +224,9 @@ export default function LocApp() {
       budgetsApi.list(token),
       settingsApi.get(token),
       remindersApi.status(token).catch(() => null),
+      weeklyReportsApi.list(token).catch(() => ({ reports: [] })),
     ])
-      .then(([txData, budgetData, settingsData, reminderData]) => {
+      .then(([txData, budgetData, settingsData, reminderData, weeklyData]) => {
         if (cancelled) return;
         const loadedTxs = txData.transactions.map((t) => {
           let cleanDate = t.date;
@@ -230,6 +245,13 @@ export default function LocApp() {
         }
         if (reminderData) {
           setReminderState(reminderData);
+        }
+        if (weeklyData?.reports) {
+          const map = {};
+          weeklyData.reports.forEach((r) => {
+            map[r.week_id] = { acknowledged: Boolean(r.acknowledged), insights: r.insights || null };
+          });
+          setWeeklyReportRecords(map);
         }
 
         // Tự động mở Onboarding nếu người dùng mới chưa có giao dịch nào
@@ -408,6 +430,39 @@ export default function LocApp() {
       payday,
     };
   }, [transactions, stats.balance, userSettings]);
+
+  // ---------- Báo cáo tóm tắt tuần (Pop-up Sáng Thứ Hai) ----------
+  const lastCompletedWeekId = useMemo(() => getLastCompletedWeekId(), []);
+  const lastCompletedWeekReport = useMemo(
+    () => computeWeeklyReport(transactions, lastCompletedWeekId, catMeta, safeToSpend),
+    [transactions, lastCompletedWeekId, safeToSpend]
+  );
+
+  useEffect(() => {
+    if (dataLoading || showOnboarding) return;
+    if (!isMondayInVN()) return;
+    if (!lastCompletedWeekReport?.hasTransactions) return;
+
+    const ackedLocal = getLocalAck(user?.id, lastCompletedWeekId);
+    const ackedDb = Boolean(weeklyReportRecords?.[lastCompletedWeekId]?.acknowledged);
+    if (!ackedLocal && !ackedDb) {
+      setWeeklyFocusOpen(true);
+    }
+  }, [dataLoading, showOnboarding, lastCompletedWeekId, lastCompletedWeekReport, weeklyReportRecords, user?.id]);
+
+  async function handleAcknowledgeWeeklyReport(weekId) {
+    setLocalAck(user?.id, weekId);
+    setWeeklyReportRecords((prev) => ({
+      ...prev,
+      [weekId]: { ...(prev[weekId] || {}), acknowledged: true },
+    }));
+    setWeeklyFocusOpen(false);
+    try {
+      await weeklyReportsApi.acknowledge(token, weekId);
+    } catch {
+      // Đã lưu localStorage nên không bật lại pop-up
+    }
+  }
 
   // ---------- actions ----------
   async function updateSettings(newSettings, reminderPayload = null) {
@@ -913,6 +968,10 @@ export default function LocApp() {
                   onEdit={(tx) => setEditingTx(tx)}
                   onAdd={() => openAddModal("manual")}
                   onOpenProfile={() => openProfileModal("account")}
+                  token={token}
+                  userId={user?.id}
+                  safeToSpend={safeToSpend}
+                  weeklyReportRecords={weeklyReportRecords}
                 />
               </div>
             )}
@@ -1108,6 +1167,16 @@ export default function LocApp() {
 
         {/* Toast notification với Undo */}
         <Toast toast={toast} onClose={() => setToast(null)} />
+
+        {/* Pop-up Sáng Thứ Hai: Báo cáo tóm tắt tuần thông minh (Focus Overlay) */}
+        <WeeklyFocusModal
+          isOpen={weeklyFocusOpen}
+          report={lastCompletedWeekReport}
+          token={token}
+          userId={user?.id}
+          cachedDbInsights={weeklyReportRecords?.[lastCompletedWeekId]?.insights}
+          onAcknowledge={handleAcknowledgeWeeklyReport}
+        />
 
         {/* ── Bong bóng chat Trợ lý Tuấn nổi ở góc dưới màn hình (ẩn khi đang ở tab Chat) ── */}
         {tab !== "chat" && (
@@ -1623,71 +1692,52 @@ function parseTxDate(dateStr) {
 }
 
 // ---------------- Transactions (Sổ giao dịch / Nhật ký) ----------------
-function TransactionsTab({ transactions = [], balance = 0, onDelete, onEdit, onAdd, onOpenProfile }) {
-  const [refDate, setRefDate] = useState(() => {
-    const now = new Date();
-    const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-    const hasCurrent = transactions.some((t) => (t.date || "").startsWith(currentMonthKey));
-    if (hasCurrent) return now;
-    if (transactions.length > 0) {
-      const dates = transactions
-        .map((t) => (t.date || "").split("T")[0])
-        .filter(Boolean)
-        .sort()
-        .reverse();
-      if (dates[0]) {
-        const [y, m] = dates[0].split("-").map(Number);
-        return new Date(y, m - 1, 1);
-      }
-    }
-    return now;
+function TransactionsTab({
+  transactions = [],
+  balance = 0,
+  onDelete,
+  onEdit,
+  onAdd,
+  onOpenProfile,
+  token,
+  userId,
+  safeToSpend,
+  weeklyReportRecords = {},
+}) {
+  const availableWeeks = useMemo(() => getAvailableWeeks(transactions), [transactions]);
+  const [selectedWeekId, setSelectedWeekId] = useState(() => {
+    const currentMon = getMondayOfWeek(getTodayVN());
+    const hasCurrent = transactions.some((t) => {
+      const d = (t.date || "").split("T")[0];
+      return d && getMondayOfWeek(d) === currentMon;
+    });
+    if (hasCurrent || transactions.length === 0) return currentMon;
+    const latestDates = transactions
+      .map((t) => (t.date || "").split("T")[0])
+      .filter(Boolean)
+      .sort()
+      .reverse();
+    return latestDates[0] ? getMondayOfWeek(latestDates[0]) : currentMon;
   });
 
+  const [showWeeklyReport, setShowWeeklyReport] = useState(true);
   const [walletFilter, setWalletFilter] = useState("all"); // "all" | "expense" | "income" | "need" | "want"
   const [searchQuery, setSearchQuery] = useState("");
   const [showHelp, setShowHelp] = useState(false);
 
-  const currMonthLabel = `${String(refDate.getMonth() + 1).padStart(2, "0")}/${refDate.getFullYear()}`;
-  const prevMonthDate = new Date(refDate.getFullYear(), refDate.getMonth() - 1, 1);
-  const prevMonthLabel = `${String(prevMonthDate.getMonth() + 1).padStart(2, "0")}/${prevMonthDate.getFullYear()}`;
-  const nextMonthDate = new Date(refDate.getFullYear(), refDate.getMonth() + 1, 1);
-  const nextMonthLabel = `${String(nextMonthDate.getMonth() + 1).padStart(2, "0")}/${nextMonthDate.getFullYear()}`;
+  const selectedWeekMeta = useMemo(
+    () => availableWeeks.find((w) => w.weekId === selectedWeekId) || availableWeeks[0],
+    [availableWeeks, selectedWeekId]
+  );
 
-  const now = new Date();
-  const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-  const selectedMonthPrefix = `${refDate.getFullYear()}-${String(refDate.getMonth() + 1).padStart(2, "0")}`;
-  const isCurrentMonth = selectedMonthPrefix === currentMonthKey;
+  const selectedWeekReport = useMemo(
+    () => computeWeeklyReport(transactions, selectedWeekId, catMeta, safeToSpend),
+    [transactions, selectedWeekId, safeToSpend]
+  );
 
-  function handleMonthChange(delta) {
-    setRefDate((prev) => new Date(prev.getFullYear(), prev.getMonth() + delta, 1));
-  }
-
-  function handleJumpCurrent() {
-    setRefDate(new Date());
-  }
-
-  // Lọc giao dịch của tháng được chọn
-  const monthTransactions = useMemo(() => {
-    return transactions.filter((t) => {
-      const d = (t.date || "").split("T")[0];
-      return d.startsWith(selectedMonthPrefix);
-    });
-  }, [transactions, selectedMonthPrefix]);
-
-  // Thống kê tổng thu, tổng chi và ròng cho tháng được chọn
-  const monthStats = useMemo(() => {
-    let income = 0;
-    let expense = 0;
-    monthTransactions.forEach((t) => {
-      if (t.type === "income") income += t.amount;
-      else expense += t.amount;
-    });
-    return { income, expense, net: income - expense };
-  }, [monthTransactions]);
-
-  // Lọc theo bộ lọc danh mục và tìm kiếm
+  // Lọc theo bộ lọc danh mục và tìm kiếm trong tuần đang chọn
   const filteredTransactions = useMemo(() => {
-    let list = [...monthTransactions];
+    let list = [...(selectedWeekReport?.weekTransactions || [])];
     if (walletFilter === "expense") {
       list = list.filter((t) => t.type === "expense");
     } else if (walletFilter === "income") {
@@ -1712,7 +1762,7 @@ function TransactionsTab({ transactions = [], balance = 0, onDelete, onEdit, onA
     }
 
     return list;
-  }, [monthTransactions, walletFilter, searchQuery]);
+  }, [selectedWeekReport, walletFilter, searchQuery]);
 
   // Gom nhóm theo ngày
   const groupedByDate = useMemo(() => {
@@ -1745,140 +1795,41 @@ function TransactionsTab({ transactions = [], balance = 0, onDelete, onEdit, onA
 
   return (
     <div>
-      {/* ── Thẻ chọn tháng & điều hướng ── */}
+      {/* ── Khu vực Lưu trữ Báo cáo tuần (Thay thế báo cáo tháng) ── */}
       <div
         style={{
           background: T.card,
           border: `1px solid ${T.border}`,
-          borderRadius: 14,
-          padding: "8px 12px",
+          borderRadius: 16,
+          padding: "12px 12px",
           marginTop: 10,
-          marginBottom: 12,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          boxShadow: "0 2px 8px rgba(0,0,0,0.03)",
+          marginBottom: 14,
+          boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
         }}
       >
-        <button
-          onClick={() => handleMonthChange(-1)}
-          className="btn-edit"
+        {/* Hàng tiêu đề + nút Ghi chép & Trợ giúp */}
+        <div
           style={{
-            background: "none",
-            border: "none",
-            cursor: "pointer",
-            color: T.inkSoft,
-            fontSize: 12,
-            fontWeight: 600,
-            padding: "5px 8px",
-            borderRadius: 8,
             display: "flex",
             alignItems: "center",
-            gap: 3,
+            justifyContent: "space-between",
+            gap: 8,
+            marginBottom: 10,
           }}
         >
-          <ChevronLeft size={15} />
-          <span>Tháng {prevMonthLabel}</span>
-        </button>
-
-        <div style={{ textAlign: "center" }}>
-          <div
-            style={{
-              color: T.tealDark,
-              fontSize: 15,
-              fontWeight: 700,
-              fontFamily: "'Space Grotesk', sans-serif",
-            }}
-          >
-            Tháng {currMonthLabel}
-          </div>
-          <div
-            style={{
-              width: 26,
-              height: 3,
-              background: T.teal,
-              borderRadius: 2,
-              margin: "3px auto 0",
-            }}
-          />
-        </div>
-
-        <div style={{ display: "flex", alignItems: "center", gap: 3 }}>
-          <button
-            onClick={() => handleMonthChange(1)}
-            className="btn-edit"
-            style={{
-              background: "none",
-              border: "none",
-              cursor: "pointer",
-              color: T.inkSoft,
-              fontSize: 12,
-              fontWeight: 600,
-              padding: "5px 8px",
-              borderRadius: 8,
-              display: "flex",
-              alignItems: "center",
-              gap: 3,
-            }}
-          >
-            <span>Tháng {nextMonthLabel}</span>
-            <ChevronRight size={15} />
-          </button>
-
-          {!isCurrentMonth && (
-            <button
-              onClick={handleJumpCurrent}
-              title="Về tháng hiện tại"
-              style={{
-                background: "rgba(31, 111, 99, 0.1)",
-                border: `1px solid rgba(31, 111, 99, 0.25)`,
-                borderRadius: 7,
-                padding: "3px 6px",
-                cursor: "pointer",
-                color: T.teal,
-                fontSize: 10.5,
-                fontWeight: 700,
-                display: "flex",
-                alignItems: "center",
-                gap: 2,
-                marginLeft: 2,
-              }}
-            >
-              <ChevronsRight size={12} strokeWidth={2.4} />
-              <span>Hiện tại</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* ── Thẻ tổng hợp Thu - Chi - Số dư tháng ── */}
-      <div
-        style={{
-          background: `linear-gradient(145deg, ${T.tealDark}, #174b43)`,
-          borderRadius: 18,
-          padding: "16px 18px 14px",
-          color: "#F1EEE3",
-          position: "relative",
-          overflow: "hidden",
-          boxShadow: "0 6px 20px rgba(18, 63, 56, 0.22)",
-          marginBottom: 14,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <div>
-            <div style={{ fontSize: 11.5, opacity: 0.82, fontWeight: 500 }}>
-              Tổng số dư ví hiện có
-            </div>
             <div
               style={{
-                fontSize: 24,
+                fontSize: 13.5,
                 fontWeight: 700,
+                color: T.tealDark,
                 fontFamily: "'Space Grotesk', sans-serif",
-                letterSpacing: -0.3,
-                marginTop: 2,
               }}
             >
-              {fmtVND(balance)}
+              Lưu trữ Báo cáo tuần
+            </div>
+            <div style={{ fontSize: 11, color: T.inkSoft }}>
+              Số dư ví: <strong style={{ color: T.ink }}>{fmtVND(balance)}</strong>
             </div>
           </div>
 
@@ -1887,19 +1838,18 @@ function TransactionsTab({ transactions = [], balance = 0, onDelete, onEdit, onA
               onClick={() => setShowHelp(true)}
               title="Hướng dẫn sử dụng sổ giao dịch"
               style={{
-                background: "rgba(255,255,255,0.12)",
+                background: "rgba(31, 111, 99, 0.08)",
                 border: "none",
                 cursor: "pointer",
                 padding: 7,
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                color: "#F1EEE3",
+                color: T.tealDark,
                 borderRadius: 8,
-                transition: "background 0.15s",
               }}
             >
-              <HelpCircle size={16} />
+              <HelpCircle size={15} />
             </button>
 
             <button
@@ -1908,95 +1858,123 @@ function TransactionsTab({ transactions = [], balance = 0, onDelete, onEdit, onA
               style={{
                 display: "flex",
                 alignItems: "center",
-                gap: 5,
+                gap: 4,
                 background: T.gold,
                 color: "#1F2937",
                 border: "none",
                 borderRadius: 10,
-                padding: "7px 12px",
+                padding: "7px 11px",
                 fontSize: 12,
                 fontWeight: 700,
                 cursor: "pointer",
-                boxShadow: "0 2px 8px rgba(217, 164, 65, 0.38)",
+                boxShadow: "0 2px 8px rgba(217, 164, 65, 0.35)",
               }}
             >
-              <Plus size={15} strokeWidth={2.4} />
+              <Plus size={14} strokeWidth={2.4} />
               <span>Ghi chép</span>
             </button>
           </div>
         </div>
 
-        {/* 3 Cột thống kê tháng: Thu, Chi, Chênh lệch */}
-        <div
+        {/* Bộ chọn tuần: Thanh trượt ngang nhanh + Dropdown đầy đủ */}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
+          <div
+            style={{
+              display: "flex",
+              gap: 6,
+              overflowX: "auto",
+              scrollbarWidth: "none",
+              flex: 1,
+              paddingBottom: 2,
+            }}
+          >
+            {availableWeeks.slice(0, 4).map((w) => {
+              const active = w.weekId === selectedWeekId;
+              return (
+                <button
+                  key={w.weekId}
+                  type="button"
+                  onClick={() => setSelectedWeekId(w.weekId)}
+                  style={{
+                    padding: "6px 10px",
+                    borderRadius: 10,
+                    border: active ? `1.5px solid ${T.teal}` : `1px solid ${T.border}`,
+                    background: active ? T.tealDark : "#F5F2E8",
+                    color: active ? "#F1EEE3" : T.ink,
+                    fontSize: 11.5,
+                    fontWeight: active ? 700 : 600,
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                    flexShrink: 0,
+                  }}
+                >
+                  {w.shortTag ? `${w.shortTag} (${w.range})` : w.range}
+                </button>
+              );
+            })}
+          </div>
+
+          <select
+            aria-label="Chọn tuần xem báo cáo"
+            value={selectedWeekId}
+            onChange={(e) => setSelectedWeekId(e.target.value)}
+            style={{
+              padding: "6px 8px",
+              borderRadius: 10,
+              border: `1px solid ${T.border}`,
+              background: "#FBFAF4",
+              color: T.tealDark,
+              fontSize: 11.5,
+              fontWeight: 600,
+              cursor: "pointer",
+              maxWidth: 135,
+              flexShrink: 0,
+            }}
+          >
+            {availableWeeks.map((w) => (
+              <option key={w.weekId} value={w.weekId}>
+                {w.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Nút thu gọn / mở rộng báo cáo tuần */}
+        <button
+          type="button"
+          onClick={() => setShowWeeklyReport((v) => !v)}
           style={{
-            display: "grid",
-            gridTemplateColumns: "1fr 1fr 1fr",
-            gap: 8,
-            marginTop: 12,
-            paddingTop: 10,
-            borderTop: "1px solid rgba(255,255,255,0.14)",
+            width: "100%",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            padding: "7px 10px",
+            borderRadius: 10,
+            border: `1px solid ${T.paperLine}`,
+            background: "#F5F2E8",
+            color: T.tealDark,
+            fontSize: 12,
+            fontWeight: 700,
+            cursor: "pointer",
+            marginBottom: showWeeklyReport ? 10 : 0,
           }}
         >
-          <div>
-            <div style={{ fontSize: 10.5, opacity: 0.75, display: "flex", alignItems: "center", gap: 3 }}>
-              <TrendingUp size={12} color="#34D399" />
-              <span>Tổng thu</span>
-            </div>
-            <div
-              style={{
-                fontSize: 13,
-                fontWeight: 700,
-                color: "#34D399",
-                fontFamily: "'Space Grotesk', sans-serif",
-                marginTop: 2,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-            >
-              +{fmtVND(monthStats.income)}
-            </div>
-          </div>
+          <span>
+            {showWeeklyReport
+              ? `Đang xem báo cáo: ${selectedWeekMeta?.label || selectedWeekReport?.rangeLabel}`
+              : `Mở báo cáo tuần (${selectedWeekReport?.rangeLabel})`}
+          </span>
+          {showWeeklyReport ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+        </button>
 
-          <div>
-            <div style={{ fontSize: 10.5, opacity: 0.75, display: "flex", alignItems: "center", gap: 3 }}>
-              <TrendingDown size={12} color="#FCA5A5" />
-              <span>Tổng chi</span>
-            </div>
-            <div
-              style={{
-                fontSize: 13,
-                fontWeight: 700,
-                color: "#FCA5A5",
-                fontFamily: "'Space Grotesk', sans-serif",
-                marginTop: 2,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-            >
-              -{fmtVND(monthStats.expense)}
-            </div>
-          </div>
-
-          <div>
-            <div style={{ fontSize: 10.5, opacity: 0.75 }}>Chênh lệch</div>
-            <div
-              style={{
-                fontSize: 13,
-                fontWeight: 700,
-                color: monthStats.net >= 0 ? "#34D399" : "#FCA5A5",
-                fontFamily: "'Space Grotesk', sans-serif",
-                marginTop: 2,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-            >
-              {monthStats.net >= 0 ? "+" : ""}{fmtVND(monthStats.net)}
-            </div>
-          </div>
-        </div>
+        {showWeeklyReport && (
+          <WeeklyReportContent
+            report={selectedWeekReport}
+            token={token}
+            userId={userId}
+            cachedDbInsights={weeklyReportRecords?.[selectedWeekId]?.insights}
+          />
+        )}
       </div>
 
       {/* ── Tìm kiếm & Bộ lọc ── */}
@@ -2127,7 +2105,7 @@ function TransactionsTab({ transactions = [], balance = 0, onDelete, onEdit, onA
               fontFamily: "'Space Grotesk', sans-serif",
             }}
           >
-            {searchQuery ? "Không tìm thấy giao dịch" : `Chưa có giao dịch trong tháng ${currMonthLabel}`}
+            {searchQuery ? "Không tìm thấy giao dịch" : `Chưa có giao dịch trong tuần ${selectedWeekReport?.rangeLabel || ""}`}
           </div>
           <div
             style={{
@@ -2140,7 +2118,7 @@ function TransactionsTab({ transactions = [], balance = 0, onDelete, onEdit, onA
           >
             {searchQuery
               ? `Không có giao dịch nào khớp với "${searchQuery}". Hãy thử từ khóa khác.`
-              : "Bạn chưa ghi chép khoản thu chi nào trong tháng này. Hãy thêm giao dịch để quản lý tài chính hiệu quả hơn!"}
+              : "Bạn chưa ghi chép khoản thu chi nào trong tuần này. Hãy thêm giao dịch để quản lý tài chính hiệu quả hơn!"}
           </div>
           {searchQuery ? (
             <button

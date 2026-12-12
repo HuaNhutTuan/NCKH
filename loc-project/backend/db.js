@@ -143,6 +143,22 @@ async function initDB() {
       ) ENGINE=InnoDB;
     `);
 
+    // Bảng lưu trạng thái xác nhận & nhận xét AI cho Báo cáo tóm tắt tuần
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS weekly_reports (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        week_id VARCHAR(20) NOT NULL,
+        acknowledged TINYINT(1) DEFAULT 0,
+        acknowledged_at TIMESTAMP NULL,
+        insights_json MEDIUMTEXT DEFAULT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        UNIQUE KEY uniq_user_week (user_id, week_id)
+      ) ENGINE=InnoDB;
+    `);
+
     // 2. Khôi phục dữ liệu ban đầu nếu bảng users đang trống
     const [existingUsers] = await conn.query("SELECT COUNT(*) as count FROM users");
     if (existingUsers[0].count === 0) {
