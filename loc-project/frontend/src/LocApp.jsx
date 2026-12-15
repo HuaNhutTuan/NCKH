@@ -15,17 +15,22 @@ import {
   SwitchCamera, RotateCcw, Upload, Brain, Bell,
 } from "lucide-react";
 import { useAuth } from "./AuthContext";
-import { transactionsApi, budgetsApi, chatApi, multimodalApi, settingsApi, knowledgeApi, personalizationApi, remindersApi, weeklyReportsApi, virtualDeductionsApi } from "./api";
+import { transactionsApi, budgetsApi, chatApi, multimodalApi, settingsApi, knowledgeApi, personalizationApi, remindersApi, weeklyReportsApi, virtualDeductionsApi, budgetPlanApi } from "./api";
 import Toast from "./components/ui/Toast";
 import ConfirmModal from "./components/ui/ConfirmModal";
 import OnboardingModal from "./components/onboarding/OnboardingModal";
 import EditTxModal from "./components/modals/EditTxModal";
+import SavingsPromptModal from "./components/modals/SavingsPromptModal";
 import ProfileModal from "./components/ui/ProfileModal";
 import LearnTab from "./components/learn/LearnTab";
 import WeeklyReportContent from "./components/weekly/WeeklyReportContent";
 import WeeklyFocusModal from "./components/weekly/WeeklyFocusModal";
 import TesterSandbox from "./components/weekly/TesterSandbox";
 import VirtualDeductionsSection from "./components/budget/VirtualDeductionsSection";
+import FlexibleBudgetPlanner from "./components/budget/FlexibleBudgetPlanner";
+import SavingsJarCard from "./components/budget/SavingsJarCard";
+import SavingsGoalsSection from "./components/budget/SavingsGoalsSection";
+import { getSavingsPercent } from "./utils/budgetMethods";
 import {
   isMondayInVN,
   getLastCompletedWeekId,
@@ -47,6 +52,16 @@ import {
   setBudgetAlertEnabled,
 } from "./utils/budgetThresholdEngine";
 import { formatThousands, parseThousands, handleNumericChange } from "./utils/format";
+import {
+  loadAiUserProfile,
+  saveAiUserProfile,
+  syncDerivedSignals,
+  isProfileStale,
+} from "./utils/aiUserProfile";
+import {
+  evaluateMicroProfilingPrompt,
+  applyQuickReplySelection,
+} from "./utils/chatMicroProfiler";
 import {
   registerServiceWorker,
   requestNotificationPermission,
@@ -203,11 +218,19 @@ export default function LocApp() {
   const [profileInitialTab, setProfileInitialTab] = useState("account");
   const openProfileModal = (initialTab = "account") => {
     setProfileInitialTab(initialTab);
+    if (isProfileStale(aiUserProfileRef.current)) {
+      triggerProfileSync();
+    }
     setShowProfile(true);
   };
+  const [aiUserProfile, setAiUserProfile] = useState(() => loadAiUserProfile(user?.id));
+  const aiUserProfileRef = useRef(aiUserProfile);
+  useEffect(() => {
+    aiUserProfileRef.current = aiUserProfile;
+  }, [aiUserProfile]);
   const [transactions, setTransactions] = useState([]);
   const [budgets, setBudgets] = useState({});
-  const [userSettings, setUserSettings] = useState({ payday_day: 1, emergency_reserve: 0 });
+  const [userSettings, setUserSettings] = useState({ payday_day: 1 });
   const [reminderState, setReminderState] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
   const [dataLoading, setDataLoading] = useState(true);
@@ -225,6 +248,15 @@ export default function LocApp() {
   const [weeklyReportRecords, setWeeklyReportRecords] = useState({});
   const [virtualDeductions, setVirtualDeductions] = useState([]);
   const [recurringAiState, setRecurringAiState] = useState(null);
+  const [budgetPlan, setBudgetPlan] = useState({
+    method: "method2_60_10_5_5_20",
+    total_budget: 0,
+    allocations: { essential: 60, gift: 10, hobby: 5, charity: 5, savings: 20 },
+    priority_items: [],
+  });
+  const [savingsJar, setSavingsJar] = useState({ balance: 0, allocated_total: 0, free_reserve: 0, history: [] });
+  const [savingsGoals, setSavingsGoals] = useState([]);
+  const [savingsPromptTx, setSavingsPromptTx] = useState(null);
   const [budgetAlertEnabled, setBudgetAlertEnabledState] = useState(() => isBudgetAlertEnabled(user?.id));
   const [weeklyFocusOpen, setWeeklyFocusOpen] = useState(false);
   const [showSandbox, setShowSandbox] = useState(false);
@@ -243,8 +275,10 @@ export default function LocApp() {
       remindersApi.status(token).catch(() => null),
       weeklyReportsApi.list(token).catch(() => ({ reports: [] })),
       virtualDeductionsApi.list(token).catch(() => ({ deductions: [], ai_state: null })),
+      budgetPlanApi.get(token).catch(() => null),
+      personalizationApi.getAiProfile(token).catch(() => null),
     ])
-      .then(([txData, budgetData, settingsData, reminderData, weeklyData, virtualData]) => {
+      .then(([txData, budgetData, settingsData, reminderData, weeklyData, virtualData, planData, aiProfileData]) => {
         if (cancelled) return;
         const loadedTxs = txData.transactions.map((t) => {
           let cleanDate = t.date;
@@ -263,6 +297,7 @@ export default function LocApp() {
             transaction_date: t.transaction_date || cleanDate,
             logged_date: t.logged_date || cleanDate,
             is_virtual_deduction: Boolean(t.is_virtual_deduction),
+            is_goal_disbursement: Boolean(t.is_goal_disbursement),
           };
         });
         setTransactions(loadedTxs);
@@ -286,9 +321,22 @@ export default function LocApp() {
         if (virtualData?.ai_state) {
           setRecurringAiState(virtualData.ai_state);
         }
+        if (planData?.budget_plan) {
+          setBudgetPlan(planData.budget_plan);
+        }
+        if (planData?.savings_jar) {
+          setSavingsJar(planData.savings_jar);
+        }
+        if (Array.isArray(planData?.savings_goals)) {
+          setSavingsGoals(planData.savings_goals);
+        }
+        if (aiProfileData?.ai_user_profile) {
+          const savedLocal = saveAiUserProfile(user?.id, aiProfileData.ai_user_profile);
+          setAiUserProfile(savedLocal);
+        }
 
         // Tự động mở Onboarding nếu người dùng mới chưa có giao dịch nào
-        if (loadedTxs.length === 0 && (!settingsData?.settings || (Number(settingsData.settings.emergency_reserve) === 0 && settingsData.settings.payday_day === 1))) {
+        if (loadedTxs.length === 0 && (!settingsData?.settings || settingsData.settings.payday_day === 1)) {
           setShowOnboarding(true);
         }
       })
@@ -412,7 +460,6 @@ export default function LocApp() {
     const currentMonth = todayObj.getMonth();
 
     const payday = Math.min(31, Math.max(1, userSettings?.payday_day || 1));
-    const emergencyReserve = Number(userSettings?.emergency_reserve) || 0;
 
     // Helper: Tính số ngày tối đa trong tháng (xử lý chuẩn tháng 2 và tháng 30 ngày)
     const getDaysInMonth = (year, month) => new Date(year, month + 1, 0).getDate();
@@ -434,21 +481,23 @@ export default function LocApp() {
     const daysRemaining = Math.max(1, Math.round(diffMs / (1000 * 3600 * 24)));
 
     const today = todayStr();
-    // Chi tiêu phát sinh hôm nay (loại trừ khoản chi từ Khấu trừ ảo để không làm tụt Hạn mức ngày)
+    // Chi tiêu phát sinh hôm nay (loại trừ khoản chi từ Khấu trừ ảo và Giải ngân Quỹ mục tiêu để không làm tụt Hạn mức ngày)
     const todayExpenses = transactions
-      .filter((t) => t.type === "expense" && t.date === today && !t.is_virtual_deduction)
+      .filter((t) => t.type === "expense" && t.date === today && !t.is_virtual_deduction && !t.is_goal_disbursement)
       .reduce((s, t) => s + t.amount, 0);
 
-    // Lớp 1: Số dư khả dụng trước khấu trừ ảo = Số dư - Quỹ dự phòng khẩn cấp
-    const usableBalance = Math.max(0, stats.balance - emergencyReserve);
+    // Tổng nguồn thu/ngân sách kỳ này (số dư hiện tại)
+    const usableBalance = Math.max(0, stats.balance);
+    // Số tiền đã trích vào Hũ tiết kiệm (tách khỏi ngân sách chi tiêu hàng ngày)
+    const savingsAllocated = Math.max(0, Number(savingsJar?.balance) || 0);
     // Tổng khấu trừ ảo = Tổng các khoản cố định đang ở trạng thái 'reserved' (Đang giữ chỗ)
     const virtualReserved = virtualDeductions
       .filter((d) => d.status === "reserved")
       .reduce((s, d) => s + (Number(d.expected_amount) || 0), 0);
 
-    const isVirtualOverBudget = virtualReserved > usableBalance;
-    // Lớp 2: Ngân sách khả dụng thực tế = Total_Budget - Virtual_Reserved
-    const actualAvailable = Math.max(0, usableBalance - virtualReserved);
+    const isVirtualOverBudget = (savingsAllocated + virtualReserved) > usableBalance;
+    // Ngân sách chi tiêu khả dụng: Actual_Available = Tổng nguồn thu - Số tiền đã trích Hũ tiết kiệm - Tổng Khấu trừ ảo đang giữ chỗ
+    const actualAvailable = Math.max(0, usableBalance - savingsAllocated - virtualReserved);
 
     // Tổng ngân sách phân bổ cho các ngày còn lại của chu kỳ (đã cộng lại khoản chi phát sinh hôm nay)
     const totalAllocated = isVirtualOverBudget ? 0 : (actualAvailable + todayExpenses);
@@ -469,14 +518,14 @@ export default function LocApp() {
       percentSpent,
       daysRemaining,
       nextPaydayStr,
-      emergencyReserve,
       payday,
       usableBalance,
+      savingsAllocated,
       virtualReserved,
       actualAvailable,
       isVirtualOverBudget,
     };
-  }, [transactions, stats.balance, userSettings, virtualDeductions]);
+  }, [transactions, stats.balance, userSettings, virtualDeductions, savingsJar?.balance]);
 
   // ---------- Multi-Tier Budget Threshold Engine (75% - 90% - 100%) ----------
   const budgetThresholds = useMemo(
@@ -497,6 +546,7 @@ export default function LocApp() {
       alerts.forEach((al) => {
         dispatchBudgetAlertNotification(al);
       });
+      triggerProfileSync();
     }
   }, [dataLoading, budgetAlertEnabled, budgetThresholds, user?.id]);
 
@@ -513,6 +563,49 @@ export default function LocApp() {
     () => computeWeeklyReport(transactions, lastCompletedWeekId, catMeta, safeToSpend),
     [transactions, lastCompletedWeekId, safeToSpend]
   );
+
+  function persistAiUserProfile(nextProfile) {
+    const saved = saveAiUserProfile(user?.id, nextProfile);
+    setAiUserProfile(saved);
+    aiUserProfileRef.current = saved;
+    if (token) {
+      personalizationApi.saveAiProfile(token, saved).catch(() => {});
+    }
+    return saved;
+  }
+
+  function triggerProfileSync(overrides = {}) {
+    const baseProfile = overrides.baseProfile || aiUserProfileRef.current;
+    const synced = syncDerivedSignals(baseProfile, {
+      reminderSettings: overrides.reminderSettings ?? reminderState?.settings,
+      loggingStreak: overrides.loggingStreak ?? loggingStreak,
+      weeklyReport: overrides.weeklyReport ?? (currentWeekReport?.hasTransactions ? currentWeekReport : lastCompletedWeekReport),
+      virtualDeductions: overrides.virtualDeductions ?? virtualDeductions,
+      budgetThresholds: overrides.budgetThresholds ?? budgetThresholds,
+      budgetPlan: overrides.budgetPlan ?? budgetPlan,
+      savingsJar: overrides.savingsJar ?? savingsJar,
+    });
+    return persistAiUserProfile(synced);
+  }
+
+  // Event-driven sync khi mở tab Chat mà dữ liệu cũ hơn 6 giờ
+  useEffect(() => {
+    if (dataLoading) return;
+    if (tab === "chat" && isProfileStale(aiUserProfileRef.current)) {
+      triggerProfileSync();
+    }
+  }, [tab, dataLoading]);
+
+  // Event-driven sync khi Khấu trừ ảo (virtual_deductions) thay đổi
+  const vdInitRef = useRef(true);
+  useEffect(() => {
+    if (dataLoading) return;
+    if (vdInitRef.current) {
+      vdInitRef.current = false;
+      return;
+    }
+    triggerProfileSync({ virtualDeductions });
+  }, [virtualDeductions, dataLoading]);
 
   function handleHomeSecretTap() {
     if (tab !== "home") return;
@@ -573,6 +666,7 @@ export default function LocApp() {
       [weekId]: { ...(prev[weekId] || {}), acknowledged: true },
     }));
     setWeeklyFocusOpen(false);
+    triggerProfileSync();
     try {
       await weeklyReportsApi.acknowledge(token, weekId);
     } catch {
@@ -599,15 +693,14 @@ export default function LocApp() {
   async function handleOnboardingComplete({
     initialBalance,
     payday_day,
-    emergency_reserve,
     living_situation,
     monthly_income_estimate,
     financial_goal,
   }) {
     setShowOnboarding(false);
     try {
-      await settingsApi.update(token, { payday_day, emergency_reserve });
-      setUserSettings({ payday_day, emergency_reserve });
+      await settingsApi.update(token, { payday_day, emergency_reserve: 0 });
+      setUserSettings({ payday_day });
       if (living_situation || monthly_income_estimate > 0 || financial_goal) {
         await personalizationApi.updateProfile(token, {
           living_situation: living_situation || "",
@@ -667,20 +760,165 @@ export default function LocApp() {
         ...prev,
         settings: { ...prev.settings, consecutive_ignored_days: 0 },
       } : prev);
-      if (form.type === "income" && virtualDeductions.length === 0) {
-        setToast({
-          message: "Bạn vừa nhận thu nhập mới, thiết lập Khấu trừ ảo ngay?",
-          type: "info",
-          undoLabel: "Thiết lập",
-          duration: 6000,
-          onUndo: () => {
-            setPreviousTab(tab);
-            setTab("budget");
-          },
+      if (form.type === "income") {
+        setSavingsPromptTx({
+          id: transaction.id,
+          amount: amt,
+          note: payload.note,
+          category: payload.category,
         });
+        setToast({ message: `Đã lưu khoản thu: ${fmtVND(amt)}!`, type: "success" });
       } else {
+        // Ghi nhận friction_override_count nếu người dùng vẫn lưu khoản Mong muốn dù đang gặp cảnh báo 90%
+        if (txNature === "want") {
+          const overallPct = budgetThresholds?.overall?.usagePercent || 0;
+          const catScope = (budgetThresholds?.categories || []).find((c) => c.catId === form.cat);
+          const catPct = catScope?.usagePercent || 0;
+          if (overallPct >= 90 || catPct >= 90) {
+            const cur = aiUserProfileRef.current;
+            triggerProfileSync({
+              baseProfile: {
+                ...cur,
+                derived_signals: {
+                  ...cur.derived_signals,
+                  friction_override_count: (cur.derived_signals?.friction_override_count || 0) + 1,
+                },
+              },
+            });
+          }
+        }
         setToast({ message: `Đã lưu giao dịch: ${fmtVND(amt)}!`, type: "success" });
       }
+    } catch (err) {
+      setToast({ message: err.message, type: "error" });
+    }
+  }
+
+  async function handleSaveBudgetPlan(planPayload) {
+    try {
+      const res = await budgetPlanApi.savePlan(token, planPayload);
+      if (res?.budget_plan) {
+        setBudgetPlan(res.budget_plan);
+        triggerProfileSync({ budgetPlan: res.budget_plan });
+      }
+      setToast({ message: "Đã lưu kế hoạch ngân sách!", type: "success" });
+    } catch (err) {
+      setToast({ message: "Lỗi lưu kế hoạch: " + err.message, type: "error" });
+    }
+  }
+
+  async function handleDepositSavings(amount, source, options = {}) {
+    try {
+      const res = await budgetPlanApi.depositSavings(token, {
+        amount,
+        source,
+        goal_id: options?.goalId || undefined,
+        auto_allocate_priority_1: Boolean(options?.autoAllocatePriority1),
+      });
+      if (res?.savings_jar) {
+        setSavingsJar(res.savings_jar);
+        triggerProfileSync({ savingsJar: res.savings_jar });
+      }
+      if (Array.isArray(res?.savings_goals)) {
+        setSavingsGoals(res.savings_goals);
+      }
+      const allocMsg = res?.allocated_goal
+        ? ` (đã chia ${fmtVND(res.allocated_goal.amount)} vào Quỹ "${res.allocated_goal.name}")`
+        : "";
+      setToast({ message: `Đã trích ${fmtVND(amount)} vào Hũ tiết kiệm${allocMsg}!`, type: "success" });
+    } catch (err) {
+      setToast({ message: err.message, type: "error" });
+      throw err;
+    }
+  }
+
+  async function handleWithdrawSavings(amount, source) {
+    try {
+      const res = await budgetPlanApi.withdrawSavings(token, { amount, source });
+      if (res?.savings_jar) {
+        setSavingsJar(res.savings_jar);
+        triggerProfileSync({ savingsJar: res.savings_jar });
+      }
+      if (Array.isArray(res?.savings_goals)) {
+        setSavingsGoals(res.savings_goals);
+      }
+      setToast({ message: `Đã rút ${fmtVND(amount)} từ Dự phòng tự do.`, type: "info" });
+    } catch (err) {
+      setToast({ message: err.message, type: "error" });
+      throw err;
+    }
+  }
+
+  async function handleCreateGoal(payload) {
+    try {
+      const res = await budgetPlanApi.createGoal(token, payload);
+      if (res?.savings_jar) setSavingsJar(res.savings_jar);
+      if (Array.isArray(res?.savings_goals)) setSavingsGoals(res.savings_goals);
+      setToast({ message: `Đã tạo quỹ "${payload.name}"!`, type: "success" });
+    } catch (err) {
+      setToast({ message: err.message, type: "error" });
+      throw err;
+    }
+  }
+
+  async function handleAllocateGoal(goalId, amount) {
+    try {
+      const res = await budgetPlanApi.allocateGoal(token, goalId, amount);
+      if (res?.savings_jar) setSavingsJar(res.savings_jar);
+      if (Array.isArray(res?.savings_goals)) setSavingsGoals(res.savings_goals);
+      setToast({ message: `Đã nạp ${fmtVND(amount)} vào Quỹ mục tiêu!`, type: "success" });
+    } catch (err) {
+      setToast({ message: err.message, type: "error" });
+      throw err;
+    }
+  }
+
+  async function handleTransferGoal(payload) {
+    try {
+      const res = await budgetPlanApi.transferGoal(token, payload);
+      if (res?.savings_jar) setSavingsJar(res.savings_jar);
+      if (Array.isArray(res?.savings_goals)) setSavingsGoals(res.savings_goals);
+      setToast({ message: `Đã chuyển ${fmtVND(payload.amount)} giữa các quỹ!`, type: "success" });
+    } catch (err) {
+      setToast({ message: err.message, type: "error" });
+      throw err;
+    }
+  }
+
+  async function handleDisburseGoal(goalId) {
+    try {
+      const res = await budgetPlanApi.disburseGoal(token, goalId);
+      if (res?.savings_jar) setSavingsJar(res.savings_jar);
+      if (Array.isArray(res?.savings_goals)) setSavingsGoals(res.savings_goals);
+      if (res?.transaction) {
+        const tx = res.transaction;
+        setTransactions((prev) => [
+          {
+            ...tx,
+            cat: tx.category,
+            amount: Number(tx.amount),
+            is_virtual_deduction: false,
+            is_goal_disbursement: true,
+          },
+          ...prev,
+        ]);
+      }
+      setToast({
+        message: "Đã giải ngân Quỹ mục tiêu! Đã ghi Sổ giao dịch (không trừ Hạn mức ngày).",
+        type: "success",
+      });
+    } catch (err) {
+      setToast({ message: err.message, type: "error" });
+      throw err;
+    }
+  }
+
+  async function handleDeleteGoal(goal) {
+    try {
+      const res = await budgetPlanApi.deleteGoal(token, goal.id);
+      if (res?.savings_jar) setSavingsJar(res.savings_jar);
+      if (Array.isArray(res?.savings_goals)) setSavingsGoals(res.savings_goals);
+      setToast({ message: `Đã xóa quỹ "${goal.name}".`, type: "info" });
     } catch (err) {
       setToast({ message: err.message, type: "error" });
     }
@@ -936,11 +1174,13 @@ export default function LocApp() {
     let hasAddedBotMsg = false;
 
     try {
+      let finalReplyText = "";
       // Dùng streaming để chữ hiển thị tức thì sau ~0.5s theo thời gian thực
       await chatApi.sendStream(
         token,
         { messages: nextMessages, actionContext },
         (chunk, fullText) => {
+          finalReplyText = fullText;
           if (!hasAddedBotMsg) {
             hasAddedBotMsg = true;
             setMessages((prev) => [...prev, { role: "assistant", text: fullText }]);
@@ -953,6 +1193,22 @@ export default function LocApp() {
           }
         }
       );
+      const microPrompt = evaluateMicroProfilingPrompt(aiUserProfileRef.current, {
+        lastUserText: text,
+        transactions,
+      });
+      if (microPrompt && hasAddedBotMsg) {
+        setMessages((prev) => {
+          const updated = [...prev];
+          const last = updated[updated.length - 1];
+          updated[updated.length - 1] = {
+            ...last,
+            text: `${finalReplyText}\n\n${microPrompt.questionText}`,
+            quick_replies: microPrompt.quickReplies,
+          };
+          return updated;
+        });
+      }
     } catch (streamErr) {
       console.warn("Lỗi stream, chuyển sang gọi API thường:", streamErr.message);
       // Fallback gọi API thường nếu stream gặp trục trặc
@@ -960,7 +1216,20 @@ export default function LocApp() {
         try {
           const data = await chatApi.send(token, { messages: nextMessages, actionContext });
           const reply = data.reply || "Xin lỗi, mình chưa nhận được phản hồi rõ ràng. Bạn thử hỏi lại nhé.";
-          setMessages((prev) => [...prev, { role: "assistant", text: reply }]);
+          const microPrompt = evaluateMicroProfilingPrompt(aiUserProfileRef.current, {
+            lastUserText: text,
+            transactions,
+          });
+          setMessages((prev) => [
+            ...prev,
+            microPrompt
+              ? {
+                  role: "assistant",
+                  text: `${reply}\n\n${microPrompt.questionText}`,
+                  quick_replies: microPrompt.quickReplies,
+                }
+              : { role: "assistant", text: reply },
+          ]);
         } catch (fallbackErr) {
           setMessages((prev) => [
             ...prev,
@@ -970,6 +1239,39 @@ export default function LocApp() {
       }
     } finally {
       setChatLoading(false);
+    }
+  }
+
+  function handleSelectQuickReply(msgIndex, replyOption) {
+    if (!replyOption) return;
+    const { updatedProfile, confirmationText } = applyQuickReplySelection(
+      aiUserProfileRef.current,
+      replyOption
+    );
+    persistAiUserProfile(updatedProfile);
+
+    // Ẩn các nút chọn nhanh của tin nhắn đó & thêm phản hồi xác nhận ngắn 1 câu từ Tuấn
+    setMessages((prev) => {
+      const next = prev.map((m, idx) =>
+        idx === msgIndex ? { ...m, quick_replies: undefined } : m
+      );
+      return [
+        ...next,
+        ...(replyOption.skip ? [] : [{ role: "user", text: replyOption.label }]),
+        { role: "assistant", text: confirmationText },
+      ];
+    });
+
+    if (!replyOption.skip && token) {
+      personalizationApi
+        .extractBehaviorMemories(token, { summaryText: replyOption.label, force: true })
+        .then((res) => {
+          if (res?.ai_user_profile) {
+            const saved = saveAiUserProfile(user?.id, res.ai_user_profile);
+            setAiUserProfile(saved);
+          }
+        })
+        .catch(() => {});
     }
   }
 
@@ -1144,6 +1446,17 @@ export default function LocApp() {
                       ...prev,
                     ]);
                   }}
+                  budgetPlan={budgetPlan}
+                  savingsJar={savingsJar}
+                  savingsGoals={savingsGoals}
+                  onSaveBudgetPlan={handleSaveBudgetPlan}
+                  onDepositSavings={handleDepositSavings}
+                  onWithdrawSavings={handleWithdrawSavings}
+                  onCreateGoal={handleCreateGoal}
+                  onAllocateGoal={handleAllocateGoal}
+                  onTransferGoal={handleTransferGoal}
+                  onDisburseGoal={handleDisburseGoal}
+                  onDeleteGoal={handleDeleteGoal}
                   onToast={setToast}
                 />
               </div>
@@ -1167,6 +1480,7 @@ export default function LocApp() {
                 setChatInput={setChatInput}
                 chatLoading={chatLoading}
                 sendChat={sendChat}
+                onSelectQuickReply={handleSelectQuickReply}
                 chatEndRef={chatEndRef}
                 user={user}
                 token={token}
@@ -1303,13 +1617,18 @@ export default function LocApp() {
             user={user}
             token={token}
             initialTab={profileInitialTab}
+            aiUserProfile={aiUserProfile}
+            onUpdateAiProfile={persistAiUserProfile}
+            onResyncAiProfile={triggerProfileSync}
             onClose={() => setShowProfile(false)}
             onLogout={logout}
             onUserUpdate={(updated) => updateUser?.(updated)}
             onClearData={() => {
               setTransactions([]);
               setBudgets({});
-              setUserSettings({ payday_day: 1, emergency_reserve: 0 });
+              setUserSettings({ payday_day: 1 });
+              setSavingsJar({ balance: 0, allocated_total: 0, free_reserve: 0, history: [] });
+            setSavingsGoals([]);
               setToast({
                 message: "Đã xóa toàn bộ dữ liệu giao dịch và ngân sách thành công.",
                 type: "info",
@@ -1330,6 +1649,46 @@ export default function LocApp() {
             setConfirmModal((prev) => ({ ...prev, isOpen: false }));
           }}
           onCancel={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
+        />
+
+        {/* Bottom Sheet gợi ý trích khoản thu vào Hũ tiết kiệm */}
+        <SavingsPromptModal
+          isOpen={Boolean(savingsPromptTx)}
+          incomeTx={savingsPromptTx}
+          savingsPercent={getSavingsPercent(budgetPlan)}
+          priorityGoal={
+            savingsGoals.find((g) => g.status === "active" && g.current_amount < g.target_amount) || null
+          }
+          onConfirm={async (amount, source, options) => {
+            const pct = getSavingsPercent(budgetPlan);
+            const suggested = Math.round(((Number(savingsPromptTx?.amount) || 0) * pct) / 100);
+            const habit = amount >= suggested ? "full" : "reduced";
+            await handleDepositSavings(amount, source, options);
+            const cur = aiUserProfileRef.current;
+            triggerProfileSync({
+              baseProfile: {
+                ...cur,
+                derived_signals: {
+                  ...cur.derived_signals,
+                  income_saving_habit: habit,
+                },
+              },
+            });
+            setSavingsPromptTx(null);
+          }}
+          onClose={() => {
+            const cur = aiUserProfileRef.current;
+            triggerProfileSync({
+              baseProfile: {
+                ...cur,
+                derived_signals: {
+                  ...cur.derived_signals,
+                  income_saving_habit: "skipped",
+                },
+              },
+            });
+            setSavingsPromptTx(null);
+          }}
         />
 
         {/* Toast notification với Undo */}
@@ -1854,6 +2213,16 @@ function TxRow({ t, onDelete, onEdit }) {
               border: `1px solid ${t.nature === "want" ? "#FDE68A" : "#A7F3D0"}`
             }}>
               {t.nature === "want" ? "Mong muốn" : "Thiết yếu"}
+            </span>
+          )}
+          {t.is_goal_disbursement && (
+            <span style={{
+              fontSize: 9, fontWeight: 700, padding: "1px 5px", borderRadius: 4,
+              background: "rgba(31, 111, 99, 0.12)",
+              color: T.tealDark,
+              border: `1px solid rgba(31, 111, 99, 0.3)`
+            }}>
+              🎯 Giải ngân quỹ
             </span>
           )}
         </div>
@@ -2767,10 +3136,22 @@ function BudgetTab({
   setVirtualDeductions,
   recurringAiState,
   onVirtualTxCreated,
+  budgetPlan,
+  savingsJar,
+  savingsGoals = [],
+  onSaveBudgetPlan,
+  onDepositSavings,
+  onWithdrawSavings,
+  onCreateGoal,
+  onAllocateGoal,
+  onTransferGoal,
+  onDisburseGoal,
+  onDeleteGoal,
   onToast,
 }) {
   const [editing, setEditing] = useState(null);
   const [draft, setDraft] = useState("");
+  const priorityGoal = savingsGoals.find((g) => g.status === "active" && g.current_amount < g.target_amount) || null;
 
   function startEdit(id) {
     setEditing(id);
@@ -2787,6 +3168,36 @@ function BudgetTab({
 
   return (
     <div>
+      {/* Hũ tiết kiệm (Pay Yourself First) */}
+      <SavingsJarCard
+        savingsJar={savingsJar}
+        onDeposit={onDepositSavings}
+        onWithdraw={onWithdrawSavings}
+        onToast={onToast}
+      />
+
+      {/* Quỹ mục tiêu (Ngắn hạn & Trung hạn) — ngăn con trong Hũ tiết kiệm */}
+      <SavingsGoalsSection
+        savingsJar={savingsJar}
+        savingsGoals={savingsGoals}
+        onCreateGoal={onCreateGoal}
+        onAllocateGoal={onAllocateGoal}
+        onTransferGoal={onTransferGoal}
+        onDisburseGoal={onDisburseGoal}
+        onDeleteGoal={onDeleteGoal}
+        onToast={onToast}
+      />
+
+      {/* Khởi tạo ngân sách cá nhân linh hoạt (4 phương pháp) */}
+      <FlexibleBudgetPlanner
+        budgetPlan={budgetPlan}
+        onSavePlan={onSaveBudgetPlan}
+        transactions={transactions}
+        priorityGoal={priorityGoal}
+        onTransferSurplusToJar={onDepositSavings}
+        onToast={onToast}
+      />
+
       {/* Khu vực Khấu trừ ảo (Khoản cố định) & AI phát hiện khoản chi định kỳ */}
       <VirtualDeductionsSection
         token={token}
@@ -2797,36 +3208,31 @@ function BudgetTab({
         safeToSpend={safeToSpend}
         recurringAiState={recurringAiState}
         onVirtualTxCreated={onVirtualTxCreated}
+        priorityGoal={priorityGoal}
+        onPushSurplusToGoal={onDepositSavings}
         onToast={onToast}
       />
 
-      {/* Thẻ Cấu hình Safe-to-Spend */}
-      <div style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 14, padding: "14px 16px", marginTop: 12, marginBottom: 18 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6 }}>
-          <ShieldCheck size={18} color={T.teal} />
-          <span style={{ fontSize: 14, fontWeight: 700, fontFamily: "'Space Grotesk',sans-serif", color: T.tealDark }}>
-            Hạn mức Safe-to-Spend hàng ngày
+      {/* Thẻ Chu kỳ & Mức dùng ngân sách (Safe-to-Spend thu gọn) */}
+      <div style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 14, padding: "12px 14px", marginTop: 12, marginBottom: 18 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <ShieldCheck size={16} color={T.teal} />
+            <span style={{ fontSize: 13.5, fontWeight: 700, fontFamily: "'Space Grotesk',sans-serif", color: T.tealDark }}>
+              Hạn mức Safe-to-Spend hàng ngày
+            </span>
+          </div>
+          <span style={{
+            fontSize: 11,
+            fontWeight: 600,
+            color: T.goldDark,
+            background: "rgba(217, 164, 65, 0.14)",
+            padding: "2px 8px",
+            borderRadius: 8,
+            whiteSpace: "nowrap",
+          }}>
+            ⏳ Còn {safeToSpend?.daysRemaining} ngày ({safeToSpend?.nextPaydayStr})
           </span>
-        </div>
-        <div style={{ fontSize: 12, color: T.inkSoft, marginBottom: 12, lineHeight: 1.4 }}>
-          Số tiền tối đa bạn được phép tiêu trong ngày hôm nay để không hết tiền trước kỳ nhận trợ cấp hoặc lương tiếp theo.
-        </div>
-
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 10, background: T.paper, borderRadius: 10, padding: "10px 12px", marginBottom: 10 }}>
-          <div>
-            <div style={{ fontSize: 10.5, color: T.inkSoft }}>Hạn mức hôm nay</div>
-            <div style={{ fontSize: 16, fontWeight: 700, color: safeToSpend?.isOverBudget ? T.brick : T.tealDark, fontFamily: "'Space Grotesk',sans-serif", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {fmtVND(safeToSpend?.dailyLimit || 0)}
-            </div>
-            <div style={{ fontSize: 10, color: T.inkSoft }}>{safeToSpend?.isOverBudget ? "⚠️ Đã vượt mức" : `Còn lại: ${fmtVND(safeToSpend?.remainingToday || 0)}`}</div>
-          </div>
-          <div>
-            <div style={{ fontSize: 10.5, color: T.inkSoft }}>Kỳ nhận tiền tới</div>
-            <div style={{ fontSize: 16, fontWeight: 700, color: T.goldDark, fontFamily: "'Space Grotesk',sans-serif", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {safeToSpend?.nextPaydayStr}
-            </div>
-            <div style={{ fontSize: 10, color: T.inkSoft }}>Còn {safeToSpend?.daysRemaining} ngày</div>
-          </div>
         </div>
 
         {/* Thanh tiến trình đa ngưỡng cho Ngân sách khả dụng tổng kỳ (75% / 90% / 100%) */}
@@ -2834,7 +3240,7 @@ function BudgetTab({
           const ov = budgetThresholds.overall;
           const vis = ov.visual;
           return (
-            <div style={{ background: T.paper, borderRadius: 10, padding: "9px 11px", marginBottom: 12 }}>
+            <div style={{ background: T.paper, borderRadius: 10, padding: "9px 11px", marginBottom: 10 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 5, gap: 6 }}>
                 <span style={{ fontSize: 11.5, fontWeight: 600, color: T.ink }}>
                   Mức dùng ngân sách kỳ này
@@ -2866,7 +3272,7 @@ function BudgetTab({
             border: "1px solid rgba(220, 38, 38, 0.35)",
             borderRadius: 11,
             padding: "10px 12px",
-            marginBottom: 12,
+            marginBottom: 10,
           }}>
             <div style={{ fontSize: 12, fontWeight: 700, color: "#991B1B", display: "flex", alignItems: "center", gap: 5, marginBottom: 4 }}>
               <AlertTriangle size={14} color="#DC2626" />
@@ -3391,7 +3797,7 @@ function KnowledgeBaseModal({ token, onClose, onRefresh }) {
 }
 
 // ---------------- Chat ----------------
-function ChatTab({ messages, chatInput, setChatInput, chatLoading, sendChat, chatEndRef, user, token, onClose, onOpenPersonalization }) {
+function ChatTab({ messages, chatInput, setChatInput, chatLoading, sendChat, onSelectQuickReply, chatEndRef, user, token, onClose, onOpenPersonalization }) {
   const isAdmin = user?.role === "admin";
   const [showKBModal, setShowKBModal] = useState(false);
   const [kbCount, setKbCount] = useState(4);
@@ -3619,6 +4025,32 @@ function ChatTab({ messages, chatInput, setChatInput, chatLoading, sendChat, cha
                 {m.text}
               </div>
             </div>
+
+            {/* Nút chọn nhanh (Contextual Micro-Profiling) */}
+            {m.role === "assistant" && Array.isArray(m.quick_replies) && m.quick_replies.length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginLeft: 35, maxWidth: "82%" }}>
+                {m.quick_replies.map((qr) => (
+                  <button
+                    key={qr.id}
+                    type="button"
+                    onClick={() => onSelectQuickReply?.(i, qr)}
+                    style={{
+                      padding: "6px 11px",
+                      borderRadius: 16,
+                      border: qr.skip ? `1px solid ${T.border}` : `1px solid ${T.teal}`,
+                      background: qr.skip ? T.paper : "rgba(31, 111, 99, 0.08)",
+                      color: qr.skip ? T.inkSoft : T.tealDark,
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      transition: "all 0.15s",
+                    }}
+                  >
+                    {qr.label}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {/* Thẻ tự động cập nhật vào Sổ giao dịch */}
             {m.recordedTransactions && m.recordedTransactions.length > 0 && (
@@ -5139,61 +5571,46 @@ function AiConfirmPanel({ aiResult, editableTxs, setEditableTxs, splitPeople, se
   );
 }
 
-// ── Safe-to-Spend Form component (used in Budget tab) ─────────────────────────
+// ── Safe-to-Spend Form component (used in Budget tab, compact single-row) ─────
 function SafeToSpendForm({ userSettings, onUpdateSettings }) {
   const [payday, setPayday] = useState(userSettings?.payday_day || 1);
-  const [reserve, setReserve] = useState(formatThousands(userSettings?.emergency_reserve || 0));
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
     setPayday(userSettings?.payday_day || 1);
-    setReserve(formatThousands(userSettings?.emergency_reserve || 0));
   }, [userSettings]);
 
   function handleSave() {
-    onUpdateSettings({ payday_day: payday, emergency_reserve: parseThousands(reserve) });
+    onUpdateSettings({ payday_day: payday, emergency_reserve: 0 });
     setSaved(true);
     setTimeout(() => setSaved(false), 2500);
   }
 
   return (
-    <div style={{ borderTop: `1px dashed ${T.border}`, paddingTop: 10 }}>
-      <div style={{ fontSize: 12, fontWeight: 600, color: T.ink, marginBottom: 6 }}>Thiết lập kỳ trợ cấp & quỹ dự phòng:</div>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginBottom: 10 }}>
-        <div style={{ flex: "1 1 140px", minWidth: 0 }}>
-          <div style={{ fontSize: 11, color: T.inkSoft, marginBottom: 4 }}>Ngày nhận tiền định kỳ:</div>
-          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-            <span style={{ fontSize: 11.5, color: T.inkSoft }}>Ngày</span>
-            <input
-              type="number" min={1} max={31} value={payday}
-              onChange={(e) => setPayday(Math.min(31, Math.max(1, parseInt(e.target.value) || 1)))}
-              style={{ width: 50, padding: "5px 6px", borderRadius: 6, border: `1px solid ${T.border}`, fontSize: 12.5, textAlign: "center", background: T.paper }}
-            />
-            <span style={{ fontSize: 11.5, color: T.inkSoft }}>hàng tháng</span>
-          </div>
-        </div>
-        <div style={{ flex: "1 1 160px", minWidth: 0 }}>
-          <div style={{ fontSize: 11, color: T.inkSoft, marginBottom: 4 }}>Quỹ dự phòng khẩn cấp:</div>
-          <input
-            type="text"
-            inputMode="numeric"
-            value={reserve}
-            onChange={(e) => handleNumericChange(e, (formatted) => setReserve(formatted))}
-            placeholder="Số tiền giữ lại (VND)"
-            style={{ width: "100%", padding: "5px 8px", borderRadius: 6, border: `1px solid ${T.border}`, fontSize: 12.5, background: T.paper }}
-          />
-        </div>
+    <div style={{ borderTop: `1px dashed ${T.border}`, paddingTop: 9, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+      <span style={{ fontSize: 11.5, fontWeight: 600, color: T.ink }}>Ngày nhận tiền định kỳ:</span>
+      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <span style={{ fontSize: 11.5, color: T.inkSoft }}>Ngày</span>
+        <input
+          type="number"
+          min={1}
+          max={31}
+          value={payday}
+          onChange={(e) => setPayday(Math.min(31, Math.max(1, parseInt(e.target.value) || 1)))}
+          style={{ width: 46, padding: "4px 5px", borderRadius: 6, border: `1px solid ${T.border}`, fontSize: 12, textAlign: "center", background: T.paper }}
+        />
+        <span style={{ fontSize: 11.5, color: T.inkSoft }}>hàng tháng</span>
+        <button
+          onClick={handleSave}
+          style={{
+            background: saved ? "#388E3C" : T.teal, border: "none", borderRadius: 7,
+            padding: "5px 10px", color: "#fff", fontSize: 11.5, fontWeight: 600, cursor: "pointer",
+            display: "inline-flex", alignItems: "center", gap: 4, transition: "background .2s", whiteSpace: "nowrap"
+          }}
+        >
+          <CheckCircle2 size={13} /> {saved ? "Đã lưu" : "Lưu"}
+        </button>
       </div>
-      <button
-        onClick={handleSave}
-        style={{
-          width: "100%", background: saved ? "#388E3C" : T.teal, border: "none", borderRadius: 8,
-          padding: "8px 0", color: "#fff", fontSize: 12.5, fontWeight: 600, cursor: "pointer",
-          display: "flex", alignItems: "center", justifyContent: "center", gap: 5, transition: "background .2s"
-        }}
-      >
-        <CheckCircle2 size={15} /> {saved ? "Đã lưu cài đặt Safe-to-Spend!" : "Lưu cài đặt Safe-to-Spend"}
-      </button>
     </div>
   );
 }
@@ -5201,7 +5618,6 @@ function SafeToSpendForm({ userSettings, onUpdateSettings }) {
 // ── Cài đặt (Safe-to-Spend & Nhắc nhở ghi chép thông minh) ────────────────────
 function SafeToSpendSettingsModal({ userSettings, reminderSettings, budgetAlertEnabled = true, onToggleBudgetAlert, onClose, onSave }) {
   const [payday, setPayday] = useState(userSettings?.payday_day || 1);
-  const [reserve, setReserve] = useState(formatThousands(userSettings?.emergency_reserve || 0));
 
   const [remEnabled, setRemEnabled] = useState(Boolean(reminderSettings?.enabled));
   const [aiAutoAdjust, setAiAutoAdjust] = useState(reminderSettings?.ai_auto_adjust !== false);
@@ -5247,12 +5663,12 @@ function SafeToSpendSettingsModal({ userSettings, reminderSettings, budgetAlertE
         </div>
 
         <div style={{ fontSize: 12, color: T.inkSoft, marginBottom: 14, lineHeight: 1.4 }}>
-          Cấu hình ngày nhận trợ cấp/lương và quỹ khẩn cấp để Tuấn tính toán hạn mức tiêu tối đa mỗi ngày cho bạn.
+          Cấu hình ngày nhận trợ cấp/lương để Tuấn tính toán hạn mức tiêu tối đa mỗi ngày cho bạn.
         </div>
 
-        <div style={{ marginBottom: 12 }}>
+        <div style={{ marginBottom: 14 }}>
           <label style={{ display: "block", fontSize: 12, fontWeight: 600, color: T.ink, marginBottom: 4 }}>
-            Ngày nhận trợ cấp / lương định kỳ:
+            Ngày nhận tiền định kỳ:
           </label>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <span style={{ fontSize: 12, color: T.inkSoft }}>Ngày</span>
@@ -5267,24 +5683,7 @@ function SafeToSpendSettingsModal({ userSettings, reminderSettings, budgetAlertE
             <span style={{ fontSize: 12, color: T.inkSoft }}>hàng tháng</span>
           </div>
           <div style={{ fontSize: 10.5, color: T.inkSoft, marginTop: 3 }}>
-            (Ví dụ: Ngày 1 nhận tiền gia đình gửi, hoặc ngày 15 nhận lương)
-          </div>
-        </div>
-
-        <div style={{ marginBottom: 14 }}>
-          <label style={{ display: "block", fontSize: 12, fontWeight: 600, color: T.ink, marginBottom: 4 }}>
-            Quỹ dự phòng khẩn cấp giữ lại:
-          </label>
-          <input
-            type="text"
-            inputMode="numeric"
-            value={reserve}
-            onChange={(e) => handleNumericChange(e, (formatted) => setReserve(formatted))}
-            placeholder="Số tiền giữ lại (VND)"
-            style={{ width: "100%", padding: "8px 10px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 13, background: T.card }}
-          />
-          <div style={{ fontSize: 10.5, color: T.inkSoft, marginTop: 3 }}>
-            (Khoản tiền này sẽ không chia vào hạn mức tiêu để phòng sự cố đột xuất)
+            (Ví dụ: Ngày 1 nhận tiền gia đình gửi, hoặc ngày 5 hàng tháng)
           </div>
         </div>
 
@@ -5389,7 +5788,7 @@ function SafeToSpendSettingsModal({ userSettings, reminderSettings, budgetAlertE
           <button
             onClick={() =>
               onSave(
-                { payday_day: payday, emergency_reserve: parseThousands(reserve) },
+                { payday_day: payday, emergency_reserve: 0 },
                 {
                   enabled: remEnabled,
                   ai_auto_adjust: aiAutoAdjust,

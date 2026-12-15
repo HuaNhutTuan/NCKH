@@ -1,12 +1,11 @@
 import React, { useState } from "react";
-import { Wallet, Calendar, ShieldCheck, Sparkles, ChevronRight, CheckCircle2, UserCheck } from "lucide-react";
+import { Wallet, Calendar, Sparkles, ChevronRight, CheckCircle2, UserCheck } from "lucide-react";
 import { formatThousands, parseThousands, handleNumericChange } from "../../utils/format";
 
 export default function OnboardingModal({ isOpen, onClose, onComplete }) {
   const [step, setStep] = useState(1);
   const [initialBalance, setInitialBalance] = useState("");
   const [payday, setPayday] = useState(1);
-  const [emergencyReserve, setEmergencyReserve] = useState("");
   const [livingSituation, setLivingSituation] = useState("");
   const [monthlyIncomeEstimate, setMonthlyIncomeEstimate] = useState("");
   const [financialGoal, setFinancialGoal] = useState("");
@@ -19,7 +18,6 @@ export default function OnboardingModal({ isOpen, onClose, onComplete }) {
     onComplete({
       initialBalance: parseThousands(initialBalance) || 0,
       payday_day: parseInt(payday) || 1,
-      emergency_reserve: parseThousands(emergencyReserve) || 0,
       living_situation: livingSituation,
       monthly_income_estimate: parseThousands(monthlyIncomeEstimate) || 0,
       financial_goal: financialGoal,
@@ -81,7 +79,7 @@ export default function OnboardingModal({ isOpen, onClose, onComplete }) {
 
         {/* Step indicators */}
         <div style={{ display: "flex", gap: 6, marginBottom: 20 }}>
-          {[1, 2, 3, 4].map((s) => (
+          {[1, 2, 3].map((s) => (
             <div
               key={s}
               style={{
@@ -252,87 +250,8 @@ export default function OnboardingModal({ isOpen, onClose, onComplete }) {
           </div>
         )}
 
-        {/* Step 3: Emergency Reserve */}
+        {/* Step 3: Personalization for AI */}
         {step === 3 && (
-          <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-              <ShieldCheck size={18} color="#1F6F63" />
-              <span style={{ fontSize: 13, fontWeight: 700, color: "#20302C" }}>
-                Khoản giữ lại phòng thân (Quỹ khẩn cấp):
-              </span>
-            </div>
-            <p style={{ fontSize: 11.5, color: "#5B6660", margin: "0 0 12px" }}>
-              Số tiền này sẽ được giữ lại, không chia vào hạn mức tiêu hàng ngày (VD: để sửa xe, ốm đau).
-            </p>
-
-            <div style={{ position: "relative", marginBottom: 20 }}>
-              <input
-                type="text"
-                inputMode="numeric"
-                placeholder="VD: 300.000 (để 0 nếu không cần)"
-                value={emergencyReserve}
-                onChange={(e) => handleNumericChange(e, (formatted) => setEmergencyReserve(formatted))}
-                style={{
-                  width: "100%",
-                  padding: "12px 14px",
-                  paddingRight: 32,
-                  borderRadius: 10,
-                  border: "1px solid #D9D3C1",
-                  fontSize: 15,
-                  fontWeight: 700,
-                  backgroundColor: "#FBFAF4",
-                  color: "#20302C",
-                  boxSizing: "border-box",
-                }}
-              />
-              <span style={{ position: "absolute", right: 14, top: "50%", transform: "translateY(-50%)", fontSize: 13, color: "#5B6660", fontWeight: 600 }}>
-                đ
-              </span>
-            </div>
-
-            <div style={{ display: "flex", gap: 8 }}>
-              <button
-                onClick={() => setStep(2)}
-                style={{
-                  flex: 1,
-                  background: "#FBFAF4",
-                  border: "1px solid #D9D3C1",
-                  borderRadius: 10,
-                  padding: "11px 0",
-                  fontSize: 13,
-                  fontWeight: 600,
-                  color: "#5B6660",
-                  cursor: "pointer",
-                }}
-              >
-                Quay lại
-              </button>
-              <button
-                onClick={() => setStep(4)}
-                style={{
-                  flex: 1.8,
-                  background: "#1F6F63",
-                  color: "#fff",
-                  border: "none",
-                  borderRadius: 10,
-                  padding: "11px 0",
-                  fontSize: 13,
-                  fontWeight: 700,
-                  cursor: "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 6,
-                }}
-              >
-                Tiếp theo <ChevronRight size={16} />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Step 4: Personalization for AI */}
-        {step === 4 && (
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
               <UserCheck size={18} color="#1F6F63" />
@@ -408,7 +327,7 @@ export default function OnboardingModal({ isOpen, onClose, onComplete }) {
 
             <div style={{ display: "flex", gap: 8 }}>
               <button
-                onClick={() => setStep(3)}
+                onClick={() => setStep(2)}
                 style={{
                   flex: 1,
                   background: "#FBFAF4",

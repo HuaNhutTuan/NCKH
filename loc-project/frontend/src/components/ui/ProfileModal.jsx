@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { authApi, personalizationApi } from "../../api";
 import { formatThousands, parseThousands, handleNumericChange } from "../../utils/format";
+import { AI_TONE_OPTIONS, dismissMemoryChip, resetAiMemory } from "../../utils/aiUserProfile";
 import ConfirmModal from "./ConfirmModal";
 
 const T = {
@@ -125,7 +126,18 @@ const MEM_CAT_META = {
   context: { label: "Hoàn cảnh", color: "#4B5563", bg: "rgba(107,114,128,0.12)" },
 };
 
-export default function ProfileModal({ user, token, onClose, onLogout, onUserUpdate, onClearData, initialTab = "account" }) {
+export default function ProfileModal({
+  user,
+  token,
+  onClose,
+  onLogout,
+  onUserUpdate,
+  onClearData,
+  initialTab = "account",
+  aiUserProfile,
+  onUpdateAiProfile,
+  onResyncAiProfile,
+}) {
   const [activeTab, setActiveTab] = useState(initialTab); // "account" | "personalization"
   const [name, setName] = useState(user?.name || "");
   const [email, setEmail] = useState(user?.email || "");
@@ -143,7 +155,12 @@ export default function ProfileModal({ user, token, onClose, onLogout, onUserUpd
   const [toast, setToast] = useState(null); // { type: 'success'|'error', msg }
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [showResetAiMemConfirm, setShowResetAiMemConfirm] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [customNoteDraft, setCustomNoteDraft] = useState(aiUserProfile?.user_custom_note || "");
+  useEffect(() => {
+    setCustomNoteDraft(aiUserProfile?.user_custom_note || "");
+  }, [aiUserProfile?.user_custom_note]);
   const fileInputRef = useRef(null);
 
   // State Cá nhân hóa AI & Trí nhớ
@@ -447,7 +464,7 @@ export default function ProfileModal({ user, token, onClose, onLogout, onUserUpd
                 display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
               }}
             >
-              <Brain size={14} /> Cá nhân hóa AI ({memories.length})
+              <Brain size={14} /> Cá nhân hóa AI ({(aiUserProfile?.memory_chips || []).length})
             </button>
           </div>
 
@@ -469,330 +486,209 @@ export default function ProfileModal({ user, token, onClose, onLogout, onUserUpd
 
             {activeTab === "personalization" ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                <div style={{
-                  padding: "10px 12px", borderRadius: 12,
-                  background: "linear-gradient(135deg, rgba(31,111,99,0.08), rgba(217,164,65,0.09))",
-                  border: `1px solid ${T.border}`, fontSize: 12, color: T.ink, lineHeight: 1.45,
-                }}>
-                  <div style={{ fontWeight: 700, color: T.tealDark, display: "flex", alignItems: "center", gap: 5, marginBottom: 3 }}>
-                    <Sparkles size={14} color={T.gold} /> Trợ lý Tuấn hiểu bạn hơn
+                {/* 1. Phong cách đồng hành (Segmented control / 3 nút chọn 1 chạm) */}
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 700, color: T.tealDark, display: "block", marginBottom: 6 }}>
+                    Phong cách đồng hành
+                  </label>
+                  <div style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(3, 1fr)",
+                    gap: 6,
+                    background: T.card,
+                    padding: 4,
+                    borderRadius: 12,
+                    border: `1px solid ${T.border}`,
+                  }}>
+                    {AI_TONE_OPTIONS.map((opt) => {
+                      const active = (aiUserProfile?.ai_tone || "practical") === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            if (aiUserProfile) {
+                              onUpdateAiProfile?.({ ...aiUserProfile, ai_tone: opt.id });
+                              setToast({ type: "success", msg: `Đã chuyển giọng điệu sang "${opt.label}".` });
+                            }
+                          }}
+                          style={{
+                            padding: "8px 6px",
+                            borderRadius: 9,
+                            border: "none",
+                            cursor: "pointer",
+                            fontSize: 12,
+                            fontWeight: 700,
+                            background: active ? T.teal : "transparent",
+                            color: active ? "#fff" : T.inkSoft,
+                            transition: "all 0.15s",
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
                   </div>
-                  Cập nhật hoàn cảnh, thu nhập và mục tiêu để Tuấn tư vấn vừa túi tiền và đúng thói quen của riêng bạn.
                 </div>
 
-                {/* Insights tự động từ Sổ giao dịch */}
-                {insights && (
-                  <div style={{
-                    padding: "10px 12px", borderRadius: 12, background: T.card,
-                    border: `1px solid ${T.border}`, fontSize: 11.5, color: T.inkSoft,
-                  }}>
-                    <div style={{ fontWeight: 700, color: T.tealDark, marginBottom: 6, fontSize: 12 }}>
-                      Dữ liệu Tuấn đang phân tích từ Sổ giao dịch:
-                    </div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                      <div>• Hạn mức an toàn hôm nay: <strong style={{ color: T.ink }}>{Number(insights.financial?.dailyLimit || 0).toLocaleString("vi-VN")}đ/ngày</strong> (còn {insights.financial?.daysRemaining || 1} ngày tới kỳ nhận tiền)</div>
-                      {insights.habits?.txCount30d > 0 && (
-                        <div>• Nhịp chi 30 ngày: ngày thường <strong style={{ color: T.ink }}>{Number(insights.habits.avgWeekdaySpend || 0).toLocaleString("vi-VN")}đ</strong> | cuối tuần <strong style={{ color: T.ink }}>{Number(insights.habits.avgWeekendSpend || 0).toLocaleString("vi-VN")}đ</strong></div>
-                      )}
-                      {insights.habits?.repeatedItems?.length > 0 && (
-                        <div>• Khoản chi lặp lại nhiều: <strong style={{ color: T.ink }}>{insights.habits.repeatedItems.slice(0, 3).map((r) => `${r.label} (${r.count} lần)`).join(", ")}</strong></div>
-                      )}
-                    </div>
+                {/* 2. Những điều AI đang nhớ (Memory Chips) */}
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: T.tealDark, display: "flex", alignItems: "center", gap: 5 }}>
+                      <Brain size={14} color={T.teal} /> Những điều AI đang nhớ
+                    </span>
+                    <span style={{ fontSize: 10.5, color: T.inkSoft }}>
+                      {(aiUserProfile?.memory_chips || []).length}/8
+                    </span>
                   </div>
-                )}
 
-                {aiLoading ? (
-                  <div style={{ textAlign: "center", padding: "18px 0", fontSize: 12.5, color: T.inkSoft }}>
-                    Đang tải hồ sơ cá nhân hóa...
-                  </div>
-                ) : (
-                  <>
-                    {/* Nghề nghiệp / Tình trạng */}
-                    <div>
-                      <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
-                        Bạn đang là ai / công việc hiện tại
-                      </label>
-                      <input
-                        className="profile-input"
-                        value={aiProfile.occupation}
-                        onChange={(e) => setAiProfile((p) => ({ ...p, occupation: e.target.value }))}
-                        placeholder="VD: Sinh viên năm 2, làm thêm phục vụ..."
-                      />
-                      <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginTop: 6 }}>
-                        {["Sinh viên", "Sinh viên làm thêm", "Mới đi làm", "Freelancer"].map((tag) => (
-                          <button
-                            key={tag}
-                            type="button"
-                            onClick={() => setAiProfile((p) => ({ ...p, occupation: tag }))}
-                            style={{
-                              padding: "3px 8px", borderRadius: 12, fontSize: 10.5, cursor: "pointer",
-                              border: `1px solid ${aiProfile.occupation === tag ? T.teal : T.border}`,
-                              background: aiProfile.occupation === tag ? "rgba(31,111,99,0.1)" : T.card,
-                              color: aiProfile.occupation === tag ? T.tealDark : T.inkSoft, fontWeight: 600,
-                            }}
-                          >
-                            {tag}
-                          </button>
-                        ))}
-                      </div>
+                  {(aiUserProfile?.memory_chips || []).length === 0 ? (
+                    <div style={{
+                      padding: "12px",
+                      borderRadius: 10,
+                      background: T.card,
+                      border: `1px dashed ${T.border}`,
+                      fontSize: 12,
+                      color: T.inkSoft,
+                      textAlign: "center",
+                      lineHeight: 1.45,
+                    }}>
+                      AI sẽ tự học dần khi bạn ghi chép và lập ngân sách.
                     </div>
-
-                    {/* Hoàn cảnh sống */}
-                    <div>
-                      <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
-                        Hoàn cảnh sinh hoạt
-                      </label>
-                      <input
-                        className="profile-input"
-                        value={aiProfile.living_situation}
-                        onChange={(e) => setAiProfile((p) => ({ ...p, living_situation: e.target.value }))}
-                        placeholder="VD: Ở trọ tự lập, ở KTX, ở cùng gia đình..."
-                      />
-                      <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginTop: 6 }}>
-                        {["Ở trọ tự lập", "Ở ký túc xá", "Ở cùng gia đình"].map((tag) => (
-                          <button
-                            key={tag}
-                            type="button"
-                            onClick={() => setAiProfile((p) => ({ ...p, living_situation: tag }))}
-                            style={{
-                              padding: "3px 8px", borderRadius: 12, fontSize: 10.5, cursor: "pointer",
-                              border: `1px solid ${aiProfile.living_situation === tag ? T.teal : T.border}`,
-                              background: aiProfile.living_situation === tag ? "rgba(31,111,99,0.1)" : T.card,
-                              color: aiProfile.living_situation === tag ? T.tealDark : T.inkSoft, fontWeight: 600,
-                            }}
-                          >
-                            {tag}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Nguồn thu nhập & Mức thu nhập hàng tháng */}
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                      <div>
-                        <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
-                          <Wallet size={11} style={{ verticalAlign: "middle", marginRight: 3 }} />
-                          Nguồn thu chính
-                        </label>
-                        <input
-                          className="profile-input"
-                          value={aiProfile.income_source}
-                          onChange={(e) => setAiProfile((p) => ({ ...p, income_source: e.target.value }))}
-                          placeholder="Gia đình gửi / Lương"
-                        />
-                      </div>
-                      <div>
-                        <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
-                          Thu nhập dự kiến/tháng
-                        </label>
-                        <input
-                          className="profile-input"
-                          inputMode="numeric"
-                          value={aiProfile.monthly_income_estimate}
-                          onChange={(e) => handleNumericChange(e, (v) => setAiProfile((p) => ({ ...p, monthly_income_estimate: v })))}
-                          placeholder="VD: 3.500.000"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Mục tiêu tài chính */}
-                    <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 8 }}>
-                      <div>
-                        <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
-                          <Target size={11} style={{ verticalAlign: "middle", marginRight: 3 }} />
-                          Mục tiêu tài chính chính
-                        </label>
-                        <input
-                          className="profile-input"
-                          value={aiProfile.financial_goal}
-                          onChange={(e) => setAiProfile((p) => ({ ...p, financial_goal: e.target.value }))}
-                          placeholder="VD: Mua laptop, không âm cuối tháng..."
-                        />
-                      </div>
-                      <div>
-                        <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
-                          Số tiền mục tiêu
-                        </label>
-                        <input
-                          className="profile-input"
-                          inputMode="numeric"
-                          value={aiProfile.saving_target_amount}
-                          onChange={(e) => handleNumericChange(e, (v) => setAiProfile((p) => ({ ...p, saving_target_amount: v })))}
-                          placeholder="VD: 5.000.000"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Thói quen tự mô tả */}
-                    <div>
-                      <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
-                        Thói quen / sở thích chi tiêu của bạn
-                      </label>
-                      <textarea
-                        className="profile-input"
-                        rows={2}
-                        value={aiProfile.spending_habits_note}
-                        onChange={(e) => setAiProfile((p) => ({ ...p, spending_habits_note: e.target.value }))}
-                        placeholder="VD: Hay uống trà sữa buổi chiều, cuối tuần hay đi ăn với bạn, đang cắt giảm mua sắm Shopee..."
-                        style={{ resize: "vertical" }}
-                      />
-                    </div>
-
-                    {/* Phong cách trả lời & Mức kỷ luật */}
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                      <div>
-                        <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
-                          <MessageSquare size={11} style={{ verticalAlign: "middle", marginRight: 3 }} />
-                          Phong cách của Tuấn
-                        </label>
-                        <select
-                          className="profile-input"
-                          value={aiProfile.communication_style}
-                          onChange={(e) => setAiProfile((p) => ({ ...p, communication_style: e.target.value }))}
-                        >
-                          <option value="socratic">Gợi mở Socratic</option>
-                          <option value="gentle">Nhẹ nhàng khích lệ</option>
-                          <option value="direct">Thẳng thắn thực tế</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label style={{ fontSize: 11.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 5 }}>
-                          Mức ưu tiên tiết kiệm
-                        </label>
-                        <select
-                          className="profile-input"
-                          value={aiProfile.risk_tolerance}
-                          onChange={(e) => setAiProfile((p) => ({ ...p, risk_tolerance: e.target.value }))}
-                        >
-                          <option value="conservative">Tiết kiệm chặt</option>
-                          <option value="balanced">Cân bằng 50/30/20</option>
-                          <option value="flexible">Linh hoạt trải nghiệm</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={handleSaveAiProfile}
-                      disabled={savingAi}
-                      style={{
-                        width: "100%", padding: "10px", borderRadius: 12,
-                        background: `linear-gradient(135deg, ${T.teal}, ${T.tealDark})`,
-                        color: "#fff", border: "none", fontSize: 13.5, fontWeight: 700,
-                        cursor: savingAi ? "not-allowed" : "pointer", opacity: savingAi ? 0.7 : 1,
-                        display: "flex", alignItems: "center", justifyContent: "center", gap: 7,
-                      }}
-                    >
-                      <Save size={15} />
-                      {savingAi ? "Đang lưu..." : "Lưu hồ sơ cá nhân hóa AI"}
-                    </button>
-
-                    {/* Trí nhớ dài hạn của Tuấn */}
-                    <div style={{ borderTop: `1px solid ${T.border}`, paddingTop: 12 }}>
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
-                        <span style={{ fontSize: 13, fontWeight: 700, color: T.tealDark, display: "flex", alignItems: "center", gap: 5 }}>
-                          <Brain size={14} color={T.teal} /> Trí nhớ dài hạn của Tuấn ({memories.length})
-                        </span>
-                        {memories.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={handleClearMemories}
-                            style={{
-                              background: "none", border: "none", color: T.brick,
-                              fontSize: 11, fontWeight: 600, cursor: "pointer", textDecoration: "underline",
-                            }}
-                          >
-                            Xóa tất cả
-                          </button>
-                        )}
-                      </div>
-
-                      <form onSubmit={handleAddMemory} style={{ display: "flex", gap: 6, marginBottom: 10 }}>
-                        <select
-                          className="profile-input"
-                          value={newMemCat}
-                          onChange={(e) => setNewMemCat(e.target.value)}
-                          style={{ width: 125, flexShrink: 0, padding: "7px 8px", fontSize: 11.5 }}
-                        >
-                          <option value="habit">Thói quen</option>
-                          <option value="financial_capacity">Tài chính</option>
-                          <option value="goal">Mục tiêu</option>
-                          <option value="preference">Sở thích</option>
-                          <option value="context">Hoàn cảnh</option>
-                        </select>
-                        <input
-                          className="profile-input"
-                          value={newMemFact}
-                          onChange={(e) => setNewMemFact(e.target.value)}
-                          placeholder="Thêm điều muốn Tuấn nhớ..."
-                          style={{ flex: 1, padding: "7px 10px", fontSize: 12 }}
-                        />
-                        <button
-                          type="submit"
-                          disabled={addingMem}
+                  ) : (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                      {(aiUserProfile?.memory_chips || []).map((chip) => (
+                        <span
+                          key={chip.id || chip.key}
                           style={{
-                            padding: "0 11px", borderRadius: 10, border: "none",
-                            background: T.teal, color: "#fff", cursor: "pointer",
-                            display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 5,
+                            padding: "5px 10px",
+                            borderRadius: 16,
+                            background: chip.source === "chat"
+                              ? "rgba(217,164,65,0.16)"
+                              : chip.source === "behavior"
+                              ? "rgba(31,111,99,0.12)"
+                              : T.card,
+                            border: `1px solid ${chip.source === "chat" ? T.gold : T.border}`,
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            color: T.ink,
                           }}
-                          title="Thêm ghi nhớ"
                         >
-                          <Plus size={16} />
-                        </button>
-                      </form>
-
-                      {memories.length === 0 ? (
-                        <div style={{
-                          padding: "12px", borderRadius: 10, background: T.card,
-                          border: `1px dashed ${T.border}`, fontSize: 11.5, color: T.inkSoft, textAlign: "center",
-                        }}>
-                          Tuấn sẽ tự động ghi nhớ hoàn cảnh, thói quen và mục tiêu của bạn khi trò chuyện, hoặc bạn có thể thêm ở trên.
-                        </div>
-                      ) : (
-                        <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 220, overflowY: "auto" }}>
-                          {memories.map((m) => {
-                            const meta = MEM_CAT_META[m.category] || MEM_CAT_META.context;
-                            return (
-                              <div
-                                key={m.id}
-                                style={{
-                                  display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8,
-                                  padding: "8px 10px", borderRadius: 10, background: T.card, border: `1px solid ${T.border}`,
-                                }}
-                              >
-                                <div style={{ flex: 1, minWidth: 0 }}>
-                                  <div style={{ display: "flex", alignItems: "center", gap: 5, marginBottom: 3 }}>
-                                    <span style={{
-                                      fontSize: 10, fontWeight: 700, padding: "1px 6px", borderRadius: 6,
-                                      color: meta.color, background: meta.bg,
-                                    }}>
-                                      {meta.label}
-                                    </span>
-                                    <span style={{ fontSize: 9.5, color: T.inkSoft }}>
-                                      {m.source === "manual" ? "• Bạn thêm" : "• Tự học từ chat"}
-                                    </span>
-                                  </div>
-                                  <div style={{ fontSize: 12, color: T.ink, lineHeight: 1.4 }}>{m.fact}</div>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteMemory(m.id)}
-                                  title="Xóa ghi nhớ này"
-                                  style={{
-                                    background: "none", border: "none", cursor: "pointer",
-                                    color: T.inkSoft, padding: 3, flexShrink: 0,
-                                  }}
-                                >
-                                  <Trash2 size={14} />
-                                </button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
+                          <span>{chip.label}</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!aiUserProfile) return;
+                              const next = dismissMemoryChip(aiUserProfile, chip.key);
+                              onUpdateAiProfile?.(next);
+                            }}
+                            title="Xóa ghi nhớ này"
+                            style={{
+                              background: "none",
+                              border: "none",
+                              padding: 0,
+                              cursor: "pointer",
+                              color: T.inkSoft,
+                              display: "inline-flex",
+                              alignItems: "center",
+                              fontSize: 13,
+                              lineHeight: 1,
+                            }}
+                          >
+                            <X size={12} />
+                          </button>
+                        </span>
+                      ))}
                     </div>
-                  </>
-                )}
+                  )}
+                </div>
+
+                {/* 3. Ghi chú riêng cho AI (Tùy chọn, tối đa 150 ký tự) */}
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 5 }}>
+                    <label style={{ fontSize: 12, fontWeight: 700, color: T.tealDark }}>
+                      Ghi chú riêng cho AI (Tùy chọn)
+                    </label>
+                    <span style={{ fontSize: 10.5, color: T.inkSoft }}>
+                      {customNoteDraft.length}/150
+                    </span>
+                  </div>
+                  <textarea
+                    className="profile-input"
+                    rows={2}
+                    maxLength={150}
+                    value={customNoteDraft}
+                    onChange={(e) => setCustomNoteDraft(e.target.value.slice(0, 150))}
+                    onBlur={() => {
+                      if (aiUserProfile && customNoteDraft !== (aiUserProfile.user_custom_note || "")) {
+                        onUpdateAiProfile?.({
+                          ...aiUserProfile,
+                          user_custom_note: customNoteDraft.trim().slice(0, 150),
+                        });
+                        setToast({ type: "success", msg: "Đã lưu ghi chú riêng cho AI." });
+                      }
+                    }}
+                    placeholder="VD: Tháng này mình cần tiết kiệm thêm để đóng tiền học lại / mua giáo trình..."
+                    style={{ resize: "none", fontSize: 12 }}
+                  />
+                </div>
+
+                {/* 4. Quyền kiểm soát dữ liệu */}
+                <div style={{
+                  borderTop: `1px solid ${T.border}`,
+                  paddingTop: 12,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 10,
+                }}>
+                  <label style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    cursor: "pointer",
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    color: T.ink,
+                  }}>
+                    <span>AI tự học từ thói quen sử dụng</span>
+                    <input
+                      type="checkbox"
+                      checked={aiUserProfile?.auto_learn_enabled !== false}
+                      onChange={(e) => {
+                        if (!aiUserProfile) return;
+                        const checked = e.target.checked;
+                        const next = { ...aiUserProfile, auto_learn_enabled: checked };
+                        onUpdateAiProfile?.(next);
+                        if (checked) {
+                          onResyncAiProfile?.({ baseProfile: next });
+                        }
+                      }}
+                      style={{ accentColor: T.teal, width: 17, height: 17, cursor: "pointer" }}
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowResetAiMemConfirm(true)}
+                    style={{
+                      alignSelf: "flex-start",
+                      padding: "6px 11px",
+                      borderRadius: 9,
+                      border: `1px solid ${T.border}`,
+                      background: T.card,
+                      color: T.inkSoft,
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Làm mới bộ nhớ AI
+                  </button>
+                </div>
               </div>
             ) : (
               <>
@@ -1131,6 +1027,25 @@ export default function ProfileModal({ user, token, onClose, onLogout, onUserUpd
         isDanger={true}
         onConfirm={handleClearAllData}
         onCancel={() => { if (!clearing) setShowClearConfirm(false); }}
+      />
+
+      {/* Modal xác nhận làm mới bộ nhớ AI */}
+      <ConfirmModal
+        isOpen={showResetAiMemConfirm}
+        title="Làm mới bộ nhớ AI"
+        message="Xóa toàn bộ thẻ nhớ hiện tại, thông tin trò chuyện đã rút ra và danh sách mục đã ẩn, sau đó tổng hợp lại từ thói quen của bạn?"
+        confirmText="Làm mới"
+        cancelText="Hủy"
+        isDanger={false}
+        onConfirm={() => {
+          if (aiUserProfile) {
+            const cleared = resetAiMemory(aiUserProfile);
+            onResyncAiProfile?.({ baseProfile: cleared });
+            setToast({ type: "success", msg: "Đã làm mới bộ nhớ AI!" });
+          }
+          setShowResetAiMemConfirm(false);
+        }}
+        onCancel={() => setShowResetAiMemConfirm(false)}
       />
     </>
   );

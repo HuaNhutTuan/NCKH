@@ -163,6 +163,11 @@ export const personalizationApi = {
     request(`/personalization/memories/${id}`, { method: "DELETE", token }),
   clearMemories: (token) =>
     request("/personalization/memories", { method: "DELETE", token }),
+  getAiProfile: (token) => request("/personalization/ai-profile", { token }),
+  saveAiProfile: (token, ai_user_profile) =>
+    request("/personalization/ai-profile", { method: "PUT", token, body: { ai_user_profile } }),
+  extractBehaviorMemories: (token, { summaryText = "", force = false } = {}) =>
+    request("/personalization/ai-profile/extract", { method: "POST", token, body: { summaryText, force } }),
 };
 
 export const knowledgeApi = {
@@ -211,6 +216,27 @@ export const virtualDeductionsApi = {
     request("/virtual-deductions/detect-ai", { method: "POST", token, body: payload }),
   dismissAI: (token, { id, name }) =>
     request("/virtual-deductions/dismiss-ai", { method: "POST", token, body: { id, name } }),
+};
+
+export const budgetPlanApi = {
+  get: (token) => request("/budget-plan", { token }),
+  savePlan: (token, payload) =>
+    request("/budget-plan", { method: "PUT", token, body: payload }),
+  depositSavings: (token, payload) =>
+    request("/budget-plan/savings/deposit", { method: "POST", token, body: payload }),
+  withdrawSavings: (token, payload) =>
+    request("/budget-plan/savings/withdraw", { method: "POST", token, body: payload }),
+  getGoals: (token) => request("/budget-plan/goals", { token }),
+  createGoal: (token, payload) =>
+    request("/budget-plan/goals", { method: "POST", token, body: payload }),
+  allocateGoal: (token, id, amount) =>
+    request(`/budget-plan/goals/${id}/allocate`, { method: "POST", token, body: { amount } }),
+  transferGoal: (token, payload) =>
+    request("/budget-plan/goals/transfer", { method: "POST", token, body: payload }),
+  disburseGoal: (token, id) =>
+    request(`/budget-plan/goals/${id}/disburse`, { method: "POST", token }),
+  deleteGoal: (token, id) =>
+    request(`/budget-plan/goals/${id}`, { method: "DELETE", token }),
 };
 
 

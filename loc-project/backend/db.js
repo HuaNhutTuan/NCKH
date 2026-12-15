@@ -137,6 +137,34 @@ async function initDB() {
       await conn.query("ALTER TABLE transactions ADD COLUMN is_virtual_deduction TINYINT(1) DEFAULT 0");
     } catch (e) { /* Đã có cột */ }
 
+    // Bổ sung cột is_goal_disbursement để đánh dấu giao dịch giải ngân từ Quỹ mục tiêu
+    try {
+      await conn.query("ALTER TABLE transactions ADD COLUMN is_goal_disbursement TINYINT(1) DEFAULT 0");
+    } catch (e) { /* Đã có cột */ }
+
+    // Bảng Quỹ mục tiêu (Hũ mẹ - Quỹ con bên trong Hũ tiết kiệm)
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS savings_goals (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        name VARCHAR(120) NOT NULL,
+        icon VARCHAR(16) NOT NULL DEFAULT '🎯',
+        template_key VARCHAR(40) NOT NULL DEFAULT 'custom',
+        target_amount DECIMAL(14,2) NOT NULL,
+        current_amount DECIMAL(14,2) NOT NULL DEFAULT 0,
+        deadline DATE NOT NULL,
+        term_type ENUM('short','medium') NOT NULL DEFAULT 'short',
+        priority TINYINT NOT NULL DEFAULT 1,
+        status ENUM('active','completed') NOT NULL DEFAULT 'active',
+        completed_at TIMESTAMP NULL DEFAULT NULL,
+        disbursed_tx_id INT DEFAULT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        INDEX idx_user_goals (user_id, status, priority)
+      ) ENGINE=InnoDB;
+    `);
+
     // Bảng Khấu trừ ảo (Khoản chi cố định sinh viên)
     await conn.query(`
       CREATE TABLE IF NOT EXISTS virtual_deductions (

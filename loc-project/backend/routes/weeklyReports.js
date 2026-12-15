@@ -1,6 +1,11 @@
 const express = require("express");
 const pool = require("../db");
 const { requireAuth } = require("../middleware/auth");
+const {
+  getAiUserProfile,
+  buildPersonalizedSystemContext,
+  extractBehaviorMemoriesAI,
+} = require("../services/aiUserProfile");
 
 const router = express.Router();
 router.use(requireAuth);
@@ -121,23 +126,32 @@ Yêu cầu bắt buộc:
 4. Gạch 3: Đưa ra 1 gợi ý điều chỉnh cụ thể, khả thi cho tuần mới (ví dụ giới hạn khoản Mong muốn hoặc cắt giảm ngày vung tay).
 5. Giọng văn tự nhiên, gần gũi như người bạn đồng hành với sinh viên Việt Nam, mỗi gạch tối đa 28 từ.`;
 
+    const { profile: aiUserProfile } = await getAiUserProfile(req.userId).catch(() => ({ profile: null }));
+    const personalizedSysContext = aiUserProfile
+      ? buildPersonalizedSystemContext(aiUserProfile)
+      : "";
+
     const candidateModels = ["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash"];
     let insights = null;
 
     for (const model of candidateModels) {
       try {
+        const reqPayload = {
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: {
+            maxOutputTokens: 450,
+            temperature: 0.65,
+          },
+        };
+        if (personalizedSysContext) {
+          reqPayload.systemInstruction = { parts: [{ text: personalizedSysContext }] };
+        }
         const response = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [{ role: "user", parts: [{ text: prompt }] }],
-              generationConfig: {
-                maxOutputTokens: 450,
-                temperature: 0.65,
-              },
-            }),
+            body: JSON.stringify(reqPayload),
           }
         );
 
@@ -174,6 +188,8 @@ Yêu cầu bắt buộc:
       } catch (e) {
         // Không chặn response nếu lỗi lưu cache
       }
+      // Kích hoạt BehaviorMemoryExtractorAI tối đa 1 lần/tuần (bất đồng bộ, không chặn response)
+      extractBehaviorMemoriesAI(req.userId, { summaryText: insights.join(" ") }).catch(() => {});
       return res.json({ insights, source: "gemini" });
     }
 

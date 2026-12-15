@@ -164,7 +164,6 @@ function analyzeFinancialCapacity(transactions, budgets, settings, profile) {
 
   // Safe-to-Spend
   const payday = Math.min(31, Math.max(1, Number(settings?.payday_day) || 1));
-  const emergencyReserve = Math.max(0, Number(settings?.emergency_reserve) || 0);
   const getDaysInMonth = (y, mZeroIdx) => new Date(y, mZeroIdx + 1, 0).getDate();
   const currentMonthIdx = month - 1;
   const clampedCurrent = Math.min(payday, getDaysInMonth(year, currentMonthIdx));
@@ -185,7 +184,7 @@ function analyzeFinancialCapacity(transactions, budgets, settings, profile) {
     1,
     Math.round((nextPayday.getTime() - startOfToday.getTime()) / 86400000)
   );
-  const usableBalance = Math.max(0, totalBalance - emergencyReserve);
+  const usableBalance = Math.max(0, totalBalance);
   const totalAllocated = usableBalance + todayExpenses;
   const dailyLimit = Math.max(0, Math.round(totalAllocated / daysRemaining));
   const remainingToday = dailyLimit - todayExpenses;
@@ -234,7 +233,6 @@ function analyzeFinancialCapacity(transactions, budgets, settings, profile) {
     wantsPercent,
     disciplineScore,
     payday,
-    emergencyReserve,
     daysRemaining,
     todayExpenses,
     dailyLimit,
@@ -451,7 +449,7 @@ NGUYÊN TẮC CỐT LÕI:
 ${profile.spending_habits_note ? `- Thói quen tự mô tả: ${profile.spending_habits_note}` : ""}
 
 === NĂNG LỰC TÀI CHÍNH THỰC TẾ (CẬP NHẬT TỚI ${financial.vnDateStr}) ===
-- Số dư ví hiện tại: ${fmtVND(financial.totalBalance)} | Quỹ dự phòng giữ lại: ${fmtVND(financial.emergencyReserve)} | Tiền khả dụng để chi tiêu: ${fmtVND(financial.usableBalance)}.
+- Số dư ví hiện tại: ${fmtVND(financial.totalBalance)} | Tiền khả dụng để chi tiêu: ${fmtVND(financial.usableBalance)}.
 - Chu kỳ Safe-to-Spend: Ngày nhận tiền hàng tháng là ngày ${financial.payday} (còn ${financial.daysRemaining} ngày nữa tới kỳ tiếp theo).
 - Hạn mức tiêu an toàn hôm nay: ${fmtVND(financial.dailyLimit)}/ngày | Đã tiêu hôm nay: ${fmtVND(financial.todayExpenses)} | Còn lại hôm nay: ${financial.remainingToday >= 0 ? fmtVND(financial.remainingToday) : `Vượt ${fmtVND(Math.abs(financial.remainingToday))}`}.
 - Tháng này: Thu ${fmtVND(financial.thisMonthIncome)} | Chi ${fmtVND(financial.thisMonthExpense)}${financial.expenseToIncomeRatio !== null ? ` (đã dùng ${financial.expenseToIncomeRatio}% thu nhập)` : ""}.

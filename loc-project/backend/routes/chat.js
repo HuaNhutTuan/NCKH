@@ -6,6 +6,10 @@ const {
   buildPersonalizedSystemPrompt,
   extractAndSaveMemories,
 } = require("../services/personalization");
+const {
+  getAiUserProfile,
+  buildPersonalizedSystemContext,
+} = require("../services/aiUserProfile");
 
 const router = express.Router();
 router.use(requireAuth);
@@ -100,13 +104,18 @@ function extractLastUserText(messages) {
 }
 
 async function buildFullSystemPrompt(userId, { actionContext, systemPrompt }) {
-  const [personalData, kbPrompt] = await Promise.all([
+  const [personalData, kbPrompt, aiProfileData] = await Promise.all([
     getUserPersonalizationData(userId).catch((err) => {
       console.warn("Không thể tải dữ liệu cá nhân hóa:", err.message);
       return null;
     }),
     getActiveKnowledgePrompt(),
+    getAiUserProfile(userId).catch(() => null),
   ]);
+
+  const aiProfileContext = aiProfileData?.profile
+    ? `\n\n${buildPersonalizedSystemContext(aiProfileData.profile)}`
+    : "";
 
   let extraAction = actionContext || "";
   if (!extraAction && systemPrompt) {
@@ -120,9 +129,9 @@ async function buildFullSystemPrompt(userId, { actionContext, systemPrompt }) {
   }
 
   if (personalData) {
-    return buildPersonalizedSystemPrompt(personalData, extraAction) + kbPrompt;
+    return buildPersonalizedSystemPrompt(personalData, extraAction) + aiProfileContext + kbPrompt;
   }
-  return (systemPrompt || "") + kbPrompt;
+  return (systemPrompt || "") + aiProfileContext + kbPrompt;
 }
 
 // POST /api/chat/stream — Streaming phản hồi theo thời gian thực (SSE)

@@ -116,6 +116,8 @@ export default function VirtualDeductionsSection({
   safeToSpend,
   recurringAiState,
   onVirtualTxCreated,
+  priorityGoal = null,
+  onPushSurplusToGoal,
   onToast,
 }) {
   const [surveyOpen, setSurveyOpen] = useState(false);
@@ -135,6 +137,7 @@ export default function VirtualDeductionsSection({
   const [payingItem, setPayingItem] = useState(null);
   const [actualPayAmount, setActualPayAmount] = useState("");
   const [payingBusy, setPayingBusy] = useState(false);
+  const [refundOffer, setRefundOffer] = useState(null); // { amount, name }
 
   // Edit modal state
   const [editingItem, setEditingItem] = useState(null);
@@ -320,6 +323,7 @@ export default function VirtualDeductionsSection({
       setPayingItem(null);
 
       if (res.buffer_refund > 0) {
+        setRefundOffer({ amount: res.buffer_refund, name: payingItem.name });
         onToast?.({
           message: `Đã hoàn ${fmtVND(res.buffer_refund)} phần dư vào hạn mức chi tiêu!`,
           type: "success",
@@ -471,6 +475,64 @@ export default function VirtualDeductionsSection({
           <span>{virtualDeductions.length === 0 ? "Thiết lập" : "Thêm"}</span>
         </button>
       </div>
+
+      {/* Thông báo 1 chạm hứng phần dư Khấu trừ ảo vào Quỹ mục tiêu / Hũ tiết kiệm */}
+      {refundOffer && refundOffer.amount > 0 && (
+        <div
+          style={{
+            background: "rgba(217, 164, 65, 0.16)",
+            border: `1px solid ${T.gold}`,
+            borderRadius: 11,
+            padding: "9px 11px",
+            marginBottom: 10,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            flexWrap: "wrap",
+          }}
+        >
+          <div style={{ fontSize: 11.5, color: T.ink, flex: 1, minWidth: 160 }}>
+            Dư <strong>{fmtVND(refundOffer.amount)}</strong> từ <em>{refundOffer.name}</em>.{" "}
+            {priorityGoal ? `Đẩy thẳng vào Quỹ ${priorityGoal.icon} ${priorityGoal.name}?` : "Cất vào Hũ tiết kiệm?"}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!onPushSurplusToGoal) return;
+                await onPushSurplusToGoal(
+                  refundOffer.amount,
+                  `Hoàn dư Khấu trừ ảo: ${refundOffer.name}`,
+                  { autoAllocatePriority1: Boolean(priorityGoal) }
+                );
+                setRefundOffer(null);
+              }}
+              style={{
+                background: T.tealDark,
+                color: "#F1EEE3",
+                border: "none",
+                borderRadius: 8,
+                padding: "6px 10px",
+                fontSize: 11,
+                fontWeight: 700,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {priorityGoal ? "Đẩy vào quỹ 1 chạm" : "Cất vào hũ"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setRefundOffer(null)}
+              style={{ background: "none", border: "none", cursor: "pointer", color: T.inkSoft, padding: 2 }}
+              title="Đóng"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Thanh tóm tắt 2 lớp số dư */}
       <div

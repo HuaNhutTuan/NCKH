@@ -5,6 +5,11 @@ const {
   ensurePersonalizationTables,
   getUserPersonalizationData,
 } = require("../services/personalization");
+const {
+  getAiUserProfile,
+  saveAiUserProfile,
+  extractBehaviorMemoriesAI,
+} = require("../services/aiUserProfile");
 
 const router = express.Router();
 router.use(requireAuth);
@@ -174,6 +179,45 @@ router.delete("/memories", async (req, res) => {
   } catch (err) {
     console.error("Lỗi xóa toàn bộ trí nhớ AI:", err);
     res.status(500).json({ error: "Không thể xóa trí nhớ." });
+  }
+});
+
+// GET /api/personalization/ai-profile — Lấy ai_user_profile gọn nhẹ
+router.get("/ai-profile", async (req, res) => {
+  try {
+    const { profile } = await getAiUserProfile(req.userId);
+    res.json({ ai_user_profile: profile });
+  } catch (err) {
+    console.error("Lỗi tải ai_user_profile:", err);
+    res.status(500).json({ error: "Không thể tải hồ sơ AI." });
+  }
+});
+
+// PUT /api/personalization/ai-profile — Lưu đồng bộ ai_user_profile
+router.put("/ai-profile", async (req, res) => {
+  try {
+    const incoming = req.body?.ai_user_profile || req.body;
+    if (!incoming || typeof incoming !== "object") {
+      return res.status(400).json({ error: "Dữ liệu ai_user_profile không hợp lệ." });
+    }
+    const saved = await saveAiUserProfile(req.userId, incoming);
+    res.json({ ai_user_profile: saved });
+  } catch (err) {
+    console.error("Lỗi lưu ai_user_profile:", err);
+    res.status(500).json({ error: "Không thể lưu hồ sơ AI." });
+  }
+});
+
+// POST /api/personalization/ai-profile/extract — Kích hoạt BehaviorMemoryExtractorAI (structured JSON)
+router.post("/ai-profile/extract", async (req, res) => {
+  try {
+    const { summaryText = "", force = false } = req.body || {};
+    const added = await extractBehaviorMemoriesAI(req.userId, { summaryText, force: Boolean(force) });
+    const { profile } = await getAiUserProfile(req.userId);
+    res.json({ added, ai_user_profile: profile });
+  } catch (err) {
+    console.error("Lỗi trích xuất hành vi AI:", err);
+    res.status(500).json({ error: "Không thể trích xuất nhận định hành vi." });
   }
 });
 

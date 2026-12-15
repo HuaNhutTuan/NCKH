@@ -12,6 +12,7 @@ router.get("/", async (req, res) => {
     const [rows] = await pool.query(
       `SELECT id, type, category, amount, note, COALESCE(nature, 'need') AS nature,
               COALESCE(is_virtual_deduction, 0) AS is_virtual_deduction,
+              COALESCE(is_goal_disbursement, 0) AS is_goal_disbursement,
               DATE_FORMAT(tx_date, '%Y-%m-%d') AS date,
               DATE_FORMAT(tx_date, '%Y-%m-%d') AS transaction_date,
               DATE_FORMAT(COALESCE(logged_date, DATE(CONVERT_TZ(created_at, '+00:00', '+07:00')), tx_date), '%Y-%m-%d') AS logged_date

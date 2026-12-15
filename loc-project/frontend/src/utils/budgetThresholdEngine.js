@@ -114,6 +114,7 @@ export function computeBudgetThresholds({
 
   transactions.forEach((t) => {
     if (t.type !== "expense") return;
+    if (t.is_goal_disbursement) return; // Giải ngân Quỹ mục tiêu không kích hoạt cảnh báo vượt ngân sách
     const d = String(t.transaction_date || t.date || "").slice(0, 10);
     if (!d.startsWith(monthPrefix)) return;
 
@@ -133,7 +134,12 @@ export function computeBudgetThresholds({
 
   if (safeToSpend?.isVirtualOverBudget) {
     overallUsagePct = 100;
-    overallOverAmount = Math.max(0, (safeToSpend?.virtualReserved || 0) - (safeToSpend?.usableBalance || 0));
+    overallOverAmount = Math.max(
+      0,
+      (safeToSpend?.savingsAllocated || 0) +
+        (safeToSpend?.virtualReserved || 0) -
+        (safeToSpend?.usableBalance || 0)
+    );
   } else if (actualAvailableRemaining <= 0) {
     overallUsagePct = 100;
     overallOverAmount = 0;
