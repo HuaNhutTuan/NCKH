@@ -1,6 +1,7 @@
 import React, { useState } from "react";
-import { X, CheckCircle2, AlertTriangle, Utensils, Bus, Car, BookOpen, Gamepad2, Home, ShoppingBag, HeartPulse, MoreHorizontal, GraduationCap, Wallet, Coins, Trash2 } from "lucide-react";
+import { X, CheckCircle2, AlertTriangle, Utensils, Bus, Car, BookOpen, Gamepad2, Home, ShoppingBag, HeartPulse, MoreHorizontal, GraduationCap, Wallet, Coins, Trash2, Landmark } from "lucide-react";
 import { formatThousands, parseThousands, handleNumericChange } from "../../utils/format";
+import { BORROWING_PURPOSES } from "../../utils/borrowingAnalytics";
 
 const EXPENSE_CATS = [
   { id: "food", label: "Ăn uống", color: "#334155", Icon: Utensils },
@@ -10,6 +11,7 @@ const EXPENSE_CATS = [
   { id: "housing", label: "Nhà ở", color: "#D9A441", Icon: Home },
   { id: "shopping", label: "Mua sắm", color: "#C97A4A", Icon: ShoppingBag },
   { id: "health", label: "Sức khỏe", color: "#4C8C63", Icon: HeartPulse },
+  { id: "borrowing", label: "Vay mượn", color: "#EA580C", Icon: Landmark },
   { id: "other", label: "Khác", color: "#8A8778", Icon: MoreHorizontal },
 ];
 
@@ -25,11 +27,15 @@ const fmtVND = (n) => Math.round(n).toLocaleString("vi-VN") + " đ";
 export default function EditTxModal({ tx, onClose, onSave, onDelete }) {
   if (!tx) return null;
 
+  const initialCat = tx.cat || tx.category || "food";
   const [form, setForm] = useState({
     id: tx.id,
     type: tx.type || "expense",
-    cat: tx.cat || tx.category || "food",
-    nature: tx.nature || (["entertainment", "shopping"].includes(tx.cat || tx.category) ? "want" : "need"),
+    cat: initialCat,
+    nature: tx.nature || (["entertainment", "shopping"].includes(initialCat) ? "want" : "need"),
+    is_borrowing: Boolean(tx.is_borrowing) || initialCat === "borrowing",
+    borrowing_purpose: tx.borrowing_purpose || "",
+    is_repaid: Boolean(tx.is_repaid),
     amount: formatThousands(tx.amount || ""),
     note: tx.note || "",
     date: tx.date || "",
@@ -66,6 +72,9 @@ export default function EditTxModal({ tx, onClose, onSave, onDelete }) {
         cat: form.cat,
         amount: amt,
         nature: form.nature || "need",
+        is_borrowing: form.type === "expense" && (form.is_borrowing || form.cat === "borrowing"),
+        borrowing_purpose: (form.type === "expense" && (form.is_borrowing || form.cat === "borrowing")) ? form.borrowing_purpose : "",
+        is_repaid: (form.type === "expense" && (form.is_borrowing || form.cat === "borrowing")) ? form.is_repaid : false,
         note: form.note || "(không ghi chú)",
         date: form.date,
       });
@@ -138,12 +147,16 @@ export default function EditTxModal({ tx, onClose, onSave, onDelete }) {
         </div>
 
         {/* Category grid */}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6, marginBottom: 14 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6, marginBottom: 10 }}>
           {cats.map((c) => (
             <button
               key={c.id}
               type="button"
-              onClick={() => setForm((f) => ({ ...f, cat: c.id }))}
+              onClick={() => setForm((f) => ({
+                ...f,
+                cat: c.id,
+                is_borrowing: c.id === "borrowing" ? true : f.is_borrowing,
+              }))}
               style={{
                 display: "flex",
                 flexDirection: "column",
@@ -162,6 +175,82 @@ export default function EditTxModal({ tx, onClose, onSave, onDelete }) {
             </button>
           ))}
         </div>
+
+        {/* Toggle Khoản vay mượn / Ứng trước */}
+        {form.type === "expense" && (
+          <div style={{ marginBottom: 12 }}>
+            <button
+              type="button"
+              onClick={() => setForm((f) => {
+                const nextBorrow = !(f.is_borrowing || f.cat === "borrowing");
+                return {
+                  ...f,
+                  is_borrowing: nextBorrow,
+                  cat: !nextBorrow && f.cat === "borrowing" ? "other" : f.cat,
+                  borrowing_purpose: nextBorrow ? f.borrowing_purpose : "",
+                  is_repaid: nextBorrow ? f.is_repaid : false,
+                };
+              })}
+              style={{
+                width: "100%",
+                padding: "8px 10px",
+                borderRadius: 10,
+                border: `1.5px solid ${(form.is_borrowing || form.cat === "borrowing") ? "#EA580C" : T.border}`,
+                background: (form.is_borrowing || form.cat === "borrowing") ? "#FFF7ED" : T.card,
+                color: (form.is_borrowing || form.cat === "borrowing") ? "#C2410C" : T.inkSoft,
+                fontSize: 12,
+                fontWeight: 700,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                cursor: "pointer",
+              }}
+            >
+              <span>💳 Khoản vay mượn / Ứng trước</span>
+              <span style={{ fontSize: 11 }}>{(form.is_borrowing || form.cat === "borrowing") ? "Đang bật" : "Tắt"}</span>
+            </button>
+
+            {(form.is_borrowing || form.cat === "borrowing") && (
+              <div style={{ marginTop: 8, padding: "8px 10px", borderRadius: 10, background: "#FFF7ED", border: "1px solid #FED7AA" }}>
+                <div style={{ fontSize: 10.5, fontWeight: 700, color: "#9A3412", marginBottom: 6 }}>
+                  Mục đích vay ({form.nature === "want" ? "Mong muốn" : "Thiết yếu"}):
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginBottom: 8 }}>
+                  {(form.nature === "want" ? BORROWING_PURPOSES.want : BORROWING_PURPOSES.need).map((p) => {
+                    const active = form.borrowing_purpose === p;
+                    return (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => setForm((f) => ({ ...f, borrowing_purpose: p }))}
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: active ? 700 : 500,
+                          padding: "4px 8px",
+                          borderRadius: 99,
+                          border: `1px solid ${active ? "#EA580C" : "#FDBA74"}`,
+                          background: active ? "#EA580C" : "#FFFFFF",
+                          color: active ? "#FFFFFF" : "#9A3412",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {p}
+                      </button>
+                    );
+                  })}
+                </div>
+                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 600, color: "#1F6F63", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.is_repaid)}
+                    onChange={(e) => setForm((f) => ({ ...f, is_repaid: e.target.checked }))}
+                  />
+                  <span>Đã trả nợ khoản vay này</span>
+                </label>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Amount input */}
         <div style={{ position: "relative", marginBottom: 6 }}>

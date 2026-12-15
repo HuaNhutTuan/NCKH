@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { X, FlaskConical, CalendarClock, Sparkles, CheckCircle2 } from "lucide-react";
+import { X, FlaskConical, CalendarClock, Sparkles, CheckCircle2, Landmark } from "lucide-react";
 import { addDaysYMD, getTodayVN } from "../../utils/weeklyReport";
 
 const T = {
@@ -13,10 +13,20 @@ const T = {
   border: "#D9D3C1",
 };
 
+interface BorrowingAnalytics {
+  essential_borrowing_count: number;
+  essential_borrowing_amount: number;
+  desire_borrowing_count?: number;
+  essential_positive_balance: boolean;
+}
+
 interface TesterSandboxProps {
   isOpen: boolean;
   onClose: () => void;
   onSimulateBackfillYesterday: () => Promise<void>;
+  onSimulateBorrowingEssential?: () => Promise<void>;
+  onSimulateBorrowingDesire?: () => Promise<void>;
+  borrowingAnalytics?: BorrowingAnalytics;
   onPreviewMondayModal?: () => void;
   loggingStreak?: number;
   currentWeekRecordedDays?: number;
@@ -26,6 +36,9 @@ export default function TesterSandbox({
   isOpen,
   onClose,
   onSimulateBackfillYesterday,
+  onSimulateBorrowingEssential,
+  onSimulateBorrowingDesire,
+  borrowingAnalytics,
   onPreviewMondayModal,
   loggingStreak = 0,
   currentWeekRecordedDays = 0,
@@ -49,6 +62,25 @@ export default function TesterSandbox({
       );
     } catch (err: any) {
       setResultMsg(`Lỗi: ${err?.message || "Không thể tạo giao dịch giả lập."}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSimBorrow(kind: "need" | "want") {
+    if (busy) return;
+    setBusy(true);
+    setResultMsg("");
+    try {
+      if (kind === "need" && onSimulateBorrowingEssential) {
+        await onSimulateBorrowingEssential();
+        setResultMsg("Đã tạo giao dịch giả lập Vay mượn · Thiết yếu (50.000đ - Ăn uống hàng ngày).");
+      } else if (kind === "want" && onSimulateBorrowingDesire) {
+        await onSimulateBorrowingDesire();
+        setResultMsg("Đã tạo giao dịch giả lập Vay mượn · Mong muốn (45.000đ - Ăn vặt / Trà sữa).");
+      }
+    } catch (err: any) {
+      setResultMsg(`Lỗi: ${err?.message || "Không thể tạo giao dịch vay giả lập."}`);
     } finally {
       setBusy(false);
     }
@@ -202,6 +234,68 @@ export default function TesterSandbox({
             </button>
           )}
 
+          {/* Nhóm nút Test Mục 2.6 (Vay mượn) */}
+          {(onSimulateBorrowingEssential || onSimulateBorrowingDesire) && (
+            <div
+              style={{
+                background: T.card,
+                border: `1px solid ${T.border}`,
+                borderRadius: 12,
+                padding: "10px 12px",
+                display: "flex",
+                flexDirection: "column",
+                gap: 7,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 700, color: T.tealDark }}>
+                <Landmark size={14} color="#EA580C" />
+                <span>Test Mục 2.6 (Vay mượn)</span>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 7 }}>
+                {onSimulateBorrowingEssential && (
+                  <button
+                    type="button"
+                    onClick={() => handleSimBorrow("need")}
+                    disabled={busy}
+                    style={{
+                      padding: "9px 8px",
+                      borderRadius: 10,
+                      border: "1px solid #FED7AA",
+                      background: "#FFF7ED",
+                      color: "#C2410C",
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      cursor: busy ? "wait" : "pointer",
+                      textAlign: "center",
+                    }}
+                  >
+                    Giả lập vay mục đích Thiết yếu
+                  </button>
+                )}
+                {onSimulateBorrowingDesire && (
+                  <button
+                    type="button"
+                    onClick={() => handleSimBorrow("want")}
+                    disabled={busy}
+                    style={{
+                      padding: "9px 8px",
+                      borderRadius: 10,
+                      border: "1px solid #DDD6FE",
+                      background: "#EDE9FE",
+                      color: "#5B21B6",
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      cursor: busy ? "wait" : "pointer",
+                      textAlign: "center",
+                    }}
+                  >
+                    Giả lập vay mục đích Mong muốn
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {resultMsg && (
             <div
               style={{
@@ -221,6 +315,34 @@ export default function TesterSandbox({
               <span>{resultMsg}</span>
             </div>
           )}
+
+          {/* Mini Diagnostics: Log kỹ thuật Mục 2.6 */}
+          <div
+            style={{
+              background: "#1B2925",
+              color: "#E2E8F0",
+              borderRadius: 10,
+              padding: "9px 11px",
+              fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+              fontSize: 11,
+              lineHeight: 1.5,
+            }}
+          >
+            <div style={{ color: T.gold, fontWeight: 700, marginBottom: 3 }}>
+              Mini Diagnostics · borrowing_analytics
+            </div>
+            <div>essential_borrowing_count: <strong>{borrowingAnalytics?.essential_borrowing_count ?? 0}</strong></div>
+            <div>
+              essential_borrowing_amount:{" "}
+              <strong>{(borrowingAnalytics?.essential_borrowing_amount ?? 0).toLocaleString("vi-VN")} đ</strong>
+            </div>
+            <div>
+              essential_positive_balance:{" "}
+              <strong style={{ color: borrowingAnalytics?.essential_positive_balance !== false ? "#34D399" : "#F87171" }}>
+                {String(borrowingAnalytics?.essential_positive_balance ?? true)}
+              </strong>
+            </div>
+          </div>
         </div>
       </div>
     </div>

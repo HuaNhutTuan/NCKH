@@ -13,6 +13,9 @@ router.get("/", async (req, res) => {
       `SELECT id, type, category, amount, note, COALESCE(nature, 'need') AS nature,
               COALESCE(is_virtual_deduction, 0) AS is_virtual_deduction,
               COALESCE(is_goal_disbursement, 0) AS is_goal_disbursement,
+              COALESCE(is_borrowing, 0) AS is_borrowing,
+              COALESCE(borrowing_purpose, '') AS borrowing_purpose,
+              COALESCE(is_repaid, 0) AS is_repaid,
               DATE_FORMAT(tx_date, '%Y-%m-%d') AS date,
               DATE_FORMAT(tx_date, '%Y-%m-%d') AS transaction_date,
               DATE_FORMAT(COALESCE(logged_date, DATE(CONVERT_TZ(created_at, '+00:00', '+07:00')), tx_date), '%Y-%m-%d') AS logged_date
@@ -29,8 +32,23 @@ router.get("/", async (req, res) => {
 // POST /api/transactions — thêm giao dịch mới
 router.post("/", async (req, res) => {
   try {
-    const { type, category, amount, note, date, transaction_date, nature, is_virtual_deduction } = req.body;
+    const {
+      type,
+      category,
+      amount,
+      note,
+      date,
+      transaction_date,
+      nature,
+      is_virtual_deduction,
+      is_borrowing,
+      borrowing_purpose,
+      is_repaid,
+    } = req.body;
     const isVirtualFlag = is_virtual_deduction ? 1 : 0;
+    const isBorrowingFlag = (is_borrowing || category === "borrowing") ? 1 : 0;
+    const borrowingPurposeStr = isBorrowingFlag ? String(borrowing_purpose || "").slice(0, 120) : "";
+    const isRepaidFlag = isBorrowingFlag && is_repaid ? 1 : 0;
 
     if (!["income", "expense"].includes(type)) {
       return res.status(400).json({ error: "Loại giao dịch không hợp lệ." });
@@ -60,8 +78,8 @@ router.post("/", async (req, res) => {
     }
 
     const [result] = await pool.query(
-      "INSERT INTO transactions (user_id, type, category, amount, note, nature, tx_date, logged_date, is_virtual_deduction) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      [req.userId, type, category, amount, note || "", txNature, txDate, loggedDate, isVirtualFlag]
+      "INSERT INTO transactions (user_id, type, category, amount, note, nature, tx_date, logged_date, is_virtual_deduction, is_borrowing, borrowing_purpose, is_repaid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      [req.userId, type, category, amount, note || "", txNature, txDate, loggedDate, isVirtualFlag, isBorrowingFlag, borrowingPurposeStr, isRepaidFlag]
     );
 
     // Âm thầm ghi nhận thời điểm tạo giao dịch cho HabitSchedulerAI (không chặn response)
@@ -85,6 +103,9 @@ router.post("/", async (req, res) => {
         transaction_date: txDate,
         logged_date: loggedDate,
         is_virtual_deduction: Boolean(isVirtualFlag),
+        is_borrowing: Boolean(isBorrowingFlag),
+        borrowing_purpose: borrowingPurposeStr,
+        is_repaid: Boolean(isRepaidFlag),
       },
     });
   } catch (err) {
@@ -96,7 +117,19 @@ router.post("/", async (req, res) => {
 // PUT /api/transactions/:id — cập nhật giao dịch (không cho phép sửa logged_date)
 router.put("/:id", async (req, res) => {
   try {
-    const { type, category, amount, note, date, transaction_date, nature, is_virtual_deduction } = req.body;
+    const {
+      type,
+      category,
+      amount,
+      note,
+      date,
+      transaction_date,
+      nature,
+      is_virtual_deduction,
+      is_borrowing,
+      borrowing_purpose,
+      is_repaid,
+    } = req.body;
     const isVirtualFlag = is_virtual_deduction ? 1 : 0;
 
     if (type && !["income", "expense"].includes(type)) {
@@ -118,6 +151,9 @@ router.put("/:id", async (req, res) => {
     // Kiểm tra giao dịch có thuộc về user không
     const [existing] = await pool.query(
       `SELECT id, type, category, amount, note, nature,
+              COALESCE(is_borrowing, 0) AS is_borrowing,
+              COALESCE(borrowing_purpose, '') AS borrowing_purpose,
+              COALESCE(is_repaid, 0) AS is_repaid,
               DATE_FORMAT(tx_date, '%Y-%m-%d') AS date,
               DATE_FORMAT(COALESCE(logged_date, DATE(CONVERT_TZ(created_at, '+00:00', '+07:00')), tx_date), '%Y-%m-%d') AS logged_date
        FROM transactions WHERE id = ? AND user_id = ?`,
@@ -135,10 +171,19 @@ router.put("/:id", async (req, res) => {
     const updatedNote = note !== undefined ? note : current.note;
     const updatedNature = nature !== undefined ? nature : (current.nature || (["entertainment", "shopping"].includes(updatedCategory) ? "want" : "need"));
     const updatedDate = txDate || current.date;
+    const updatedIsBorrowing = is_borrowing !== undefined
+      ? ((is_borrowing || updatedCategory === "borrowing") ? 1 : 0)
+      : (updatedCategory === "borrowing" ? 1 : (current.is_borrowing ? 1 : 0));
+    const updatedBorrowingPurpose = updatedIsBorrowing
+      ? String(borrowing_purpose !== undefined ? borrowing_purpose : (current.borrowing_purpose || "")).slice(0, 120)
+      : "";
+    const updatedIsRepaid = updatedIsBorrowing
+      ? (is_repaid !== undefined ? (is_repaid ? 1 : 0) : (current.is_repaid ? 1 : 0))
+      : 0;
 
     await pool.query(
-      "UPDATE transactions SET type = ?, category = ?, amount = ?, note = ?, nature = ?, tx_date = ? WHERE id = ? AND user_id = ?",
-      [updatedType, updatedCategory, updatedAmount, updatedNote, updatedNature, updatedDate, req.params.id, req.userId]
+      "UPDATE transactions SET type = ?, category = ?, amount = ?, note = ?, nature = ?, tx_date = ?, is_borrowing = ?, borrowing_purpose = ?, is_repaid = ? WHERE id = ? AND user_id = ?",
+      [updatedType, updatedCategory, updatedAmount, updatedNote, updatedNature, updatedDate, updatedIsBorrowing, updatedBorrowingPurpose, updatedIsRepaid, req.params.id, req.userId]
     );
 
     res.json({
@@ -152,6 +197,9 @@ router.put("/:id", async (req, res) => {
         date: updatedDate,
         transaction_date: updatedDate,
         logged_date: current.logged_date,
+        is_borrowing: Boolean(updatedIsBorrowing),
+        borrowing_purpose: updatedBorrowingPurpose,
+        is_repaid: Boolean(updatedIsRepaid),
       },
     });
   } catch (err) {

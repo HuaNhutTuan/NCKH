@@ -12,7 +12,7 @@ import {
   ShieldCheck, ShieldAlert, Settings, Calendar, Info, Search, Pencil, User,
   Eye, EyeOff, ChevronDown, ChevronUp, Check,
   HelpCircle, MoreVertical, Globe, ChevronsRight, Car, Receipt,
-  SwitchCamera, RotateCcw, Upload, Brain, Bell,
+  SwitchCamera, RotateCcw, Upload, Brain, Bell, Landmark,
 } from "lucide-react";
 import { useAuth } from "./AuthContext";
 import { transactionsApi, budgetsApi, chatApi, multimodalApi, settingsApi, knowledgeApi, personalizationApi, remindersApi, weeklyReportsApi, virtualDeductionsApi, budgetPlanApi } from "./api";
@@ -69,6 +69,11 @@ import {
   cancelAllReminders,
   markSlotSent,
 } from "./utils/smartReminder";
+import {
+  BORROWING_PURPOSES,
+  computeBorrowingAnalytics,
+  saveBorrowingAnalytics,
+} from "./utils/borrowingAnalytics";
 import tuanAvatar from "./assets/tuan_avatar.jpg";
 
 // ---------- Design tokens (ledger / student notebook theme) ----------
@@ -94,6 +99,7 @@ const EXPENSE_CATS = [
   { id: "housing", label: "Nhà ở", color: "#B45309", bg: "#FEF3C7", iconColor: "#B45309", Icon: Home },
   { id: "shopping", label: "Mua sắm", color: "#BE185D", bg: "#FCE7F3", iconColor: "#BE185D", Icon: ShoppingBag },
   { id: "health", label: "Sức khỏe", color: "#DC2626", bg: "#FEE2E2", iconColor: "#DC2626", Icon: HeartPulse },
+  { id: "borrowing", label: "Vay mượn", color: "#EA580C", bg: "#FFEDD5", iconColor: "#EA580C", Icon: Landmark },
   { id: "other", label: "Khác", color: "#4B5563", bg: "#F3F4F6", iconColor: "#4B5563", Icon: MoreHorizontal },
 ];
 
@@ -236,10 +242,10 @@ export default function LocApp() {
   const [dataLoading, setDataLoading] = useState(true);
   const [showAdd, setShowAdd] = useState(false);
   const [initialAddTab, setInitialAddTab] = useState("manual");
-  const [form, setForm] = useState({ type: "expense", cat: "", nature: "need", amount: "", note: "", date: todayStr() });
+  const [form, setForm] = useState({ type: "expense", cat: "", nature: "need", is_borrowing: false, borrowing_purpose: "", amount: "", note: "", date: todayStr() });
 
   const openAddModal = (tab = "manual") => {
-    setForm({ type: "expense", cat: "", nature: "need", amount: "", note: "", date: todayStr() });
+    setForm({ type: "expense", cat: "", nature: "need", is_borrowing: false, borrowing_purpose: "", amount: "", note: "", date: todayStr() });
     setInitialAddTab(tab);
     setShowAdd(true);
   };
@@ -519,6 +525,17 @@ export default function LocApp() {
     }
   }, [dataLoading, budgetAlertEnabled, budgetThresholds, user?.id]);
 
+  // ---------- In-App Analytics (Mục 2.6: Nhận diện & Thống kê khoản Vay mượn) ----------
+  const borrowingAnalytics = useMemo(
+    () => computeBorrowingAnalytics({ transactions, budgetPlan }),
+    [transactions, budgetPlan]
+  );
+
+  useEffect(() => {
+    if (dataLoading) return;
+    saveBorrowingAnalytics(user?.id, borrowingAnalytics);
+  }, [dataLoading, borrowingAnalytics, user?.id]);
+
   // ---------- Báo cáo tóm tắt tuần (Pop-up Sáng Thứ Hai) ----------
   const currentWeekId = useMemo(() => getMondayOfWeek(getTodayVN()), []);
   const currentWeekReport = useMemo(
@@ -611,6 +628,37 @@ export default function LocApp() {
         amount: Number(transaction.amount),
         transaction_date: transaction.transaction_date || transaction.date,
         logged_date: transaction.logged_date || todayLog,
+      },
+      ...prev,
+    ]);
+  }
+
+  async function handleSimulateBorrowing(targetNature = "need") {
+    const todayYMD = getTodayVN();
+    const isWant = targetNature === "want";
+    const { transaction } = await transactionsApi.create(token, {
+      type: "expense",
+      category: isWant ? "entertainment" : "food",
+      amount: isWant ? 45000 : 50000,
+      nature: isWant ? "want" : "need",
+      is_borrowing: true,
+      borrowing_purpose: isWant ? "Ăn vặt / Trà sữa" : "Ăn uống hàng ngày",
+      is_repaid: false,
+      note: isWant ? "[Sandbox] Vay mua trà sữa (Mong muốn)" : "[Sandbox] Vay ăn uống (Thiết yếu)",
+      date: todayYMD,
+      transaction_date: todayYMD,
+    });
+    setTransactions((prev) => [
+      {
+        ...transaction,
+        cat: transaction.category,
+        nature: transaction.nature || (isWant ? "want" : "need"),
+        is_borrowing: true,
+        borrowing_purpose: transaction.borrowing_purpose || (isWant ? "Ăn vặt / Trà sữa" : "Ăn uống hàng ngày"),
+        is_repaid: Boolean(transaction.is_repaid),
+        amount: Number(transaction.amount),
+        transaction_date: transaction.transaction_date || transaction.date,
+        logged_date: transaction.logged_date || todayYMD,
       },
       ...prev,
     ]);
@@ -745,12 +793,16 @@ export default function LocApp() {
       setToast({ message: "Vui lòng chọn danh mục cho giao dịch!", type: "error" });
       return;
     }
+    const isBorrowing = form.type === "expense" && (Boolean(form.is_borrowing) || form.cat === "borrowing");
     const txNature = form.nature || (["entertainment", "shopping"].includes(form.cat) ? "want" : "need");
     const payload = {
       type: form.type,
       category: form.cat,
       amount: amt,
       nature: txNature,
+      is_borrowing: isBorrowing,
+      borrowing_purpose: isBorrowing ? (form.borrowing_purpose || "") : "",
+      is_repaid: false,
       note: form.note || "(không ghi chú)",
       date: form.date,
       transaction_date: form.date,
@@ -762,11 +814,14 @@ export default function LocApp() {
         ...transaction,
         cat: transaction.category,
         nature: transaction.nature || txNature,
+        is_borrowing: Boolean(transaction.is_borrowing ?? isBorrowing),
+        borrowing_purpose: transaction.borrowing_purpose ?? payload.borrowing_purpose,
+        is_repaid: Boolean(transaction.is_repaid),
         amount: Number(transaction.amount),
         transaction_date: transaction.transaction_date || transaction.date,
         logged_date: transaction.logged_date || todayLog,
       }, ...prev]);
-      setForm({ type: "expense", cat: "", nature: "need", amount: "", note: "", date: todayStr() });
+      setForm({ type: "expense", cat: "", nature: "need", is_borrowing: false, borrowing_purpose: "", amount: "", note: "", date: todayStr() });
       setShowAdd(false);
       // Auto-Stop: Lập tức hủy toàn bộ mốc nhắc nhở còn lại trong ngày khi đã ghi giao dịch
       cancelAllReminders();
@@ -945,12 +1000,23 @@ export default function LocApp() {
         category: updatedTx.category || updatedTx.cat,
         amount: updatedTx.amount,
         nature: updatedTx.nature || "need",
+        is_borrowing: updatedTx.is_borrowing,
+        borrowing_purpose: updatedTx.borrowing_purpose,
+        is_repaid: updatedTx.is_repaid,
         note: updatedTx.note,
         date: updatedTx.date,
       });
       const saved = res.transaction;
       setTransactions((prev) =>
-        prev.map((t) => (t.id === saved.id ? { ...saved, cat: saved.category, nature: saved.nature || updatedTx.nature || "need", amount: Number(saved.amount) } : t))
+        prev.map((t) => (t.id === saved.id ? {
+          ...saved,
+          cat: saved.category,
+          nature: saved.nature || updatedTx.nature || "need",
+          is_borrowing: Boolean(saved.is_borrowing),
+          borrowing_purpose: saved.borrowing_purpose || "",
+          is_repaid: Boolean(saved.is_repaid),
+          amount: Number(saved.amount),
+        } : t))
       );
       setToast({ message: "Đã cập nhật giao dịch thành công!", type: "success" });
     } catch (err) {
@@ -959,20 +1025,45 @@ export default function LocApp() {
     }
   }
 
+  async function markTransactionRepaid(tx) {
+    try {
+      const res = await transactionsApi.update(token, tx.id, { is_repaid: true });
+      const saved = res.transaction;
+      setTransactions((prev) =>
+        prev.map((t) => (t.id === saved.id ? { ...t, ...saved, cat: saved.category, is_repaid: true, amount: Number(saved.amount) } : t))
+      );
+      setToast({ message: "Đã đánh dấu đã trả nợ! (Lịch sử vay mượn vẫn được giữ nguyên)", type: "success" });
+    } catch (err) {
+      setToast({ message: "Lỗi cập nhật trạng thái trả nợ: " + err.message, type: "error" });
+    }
+  }
+
   // Lưu nhiều giao dịch cùng lúc (từ kết quả AI)
   async function addMultipleTransactions(txList) {
     const results = [];
     for (const tx of txList) {
       try {
+        const isBorrowing = Boolean(tx.is_borrowing) || tx.category === "borrowing";
         const payload = {
           type: tx.type,
           category: tx.category,
           amount: tx.amount,
+          nature: tx.nature || (["entertainment", "shopping"].includes(tx.category) ? "want" : "need"),
+          is_borrowing: isBorrowing,
+          borrowing_purpose: isBorrowing ? (tx.borrowing_purpose || "") : "",
+          is_repaid: Boolean(tx.is_repaid),
           note: tx.note || "(không ghi chú)",
           date: tx.date,
         };
         const { transaction } = await transactionsApi.create(token, payload);
-        results.push({ ...transaction, cat: transaction.category, amount: Number(transaction.amount) });
+        results.push({
+          ...transaction,
+          cat: transaction.category,
+          is_borrowing: Boolean(transaction.is_borrowing ?? isBorrowing),
+          borrowing_purpose: transaction.borrowing_purpose ?? payload.borrowing_purpose,
+          is_repaid: Boolean(transaction.is_repaid),
+          amount: Number(transaction.amount),
+        });
       } catch (err) {
         console.error("Lỗi lưu giao dịch:", err.message);
       }
@@ -1114,15 +1205,26 @@ export default function LocApp() {
       } else if (parseResult && Array.isArray(parseResult.transactions) && parseResult.transactions.length > 0) {
         for (const item of parseResult.transactions) {
           try {
+            const isBorrowing = Boolean(item.is_borrowing) || item.category === "borrowing";
             const payload = {
               type: item.type,
               category: item.category,
               amount: item.amount,
+              nature: item.nature || (["entertainment", "shopping"].includes(item.category) ? "want" : "need"),
+              is_borrowing: isBorrowing,
+              borrowing_purpose: isBorrowing ? (item.borrowing_purpose || "") : "",
               note: item.note || "(từ tin nhắn chat)",
               date: item.date || todayStr(),
             };
             const { transaction } = await transactionsApi.create(token, payload);
-            const recorded = { ...transaction, cat: transaction.category, amount: Number(transaction.amount) };
+            const recorded = {
+              ...transaction,
+              cat: transaction.category,
+              is_borrowing: Boolean(transaction.is_borrowing ?? isBorrowing),
+              borrowing_purpose: transaction.borrowing_purpose ?? payload.borrowing_purpose,
+              is_repaid: Boolean(transaction.is_repaid),
+              amount: Number(transaction.amount),
+            };
             autoRecorded.push(recorded);
             lastAutoRecordedTxRef.current = recorded;
           } catch (createErr) {
@@ -1424,6 +1526,7 @@ export default function LocApp() {
                   balance={stats.balance}
                   onDelete={deleteTx}
                   onEdit={(tx) => setEditingTx(tx)}
+                  onMarkRepaid={markTransactionRepaid}
                   onAdd={() => openAddModal("manual")}
                   onOpenProfile={() => openProfileModal("account")}
                   token={token}
@@ -1583,7 +1686,7 @@ export default function LocApp() {
             setForm={setForm}
             onClose={() => {
               setShowAdd(false);
-              setForm({ type: "expense", cat: "", nature: "need", amount: "", note: "", date: todayStr() });
+              setForm({ type: "expense", cat: "", nature: "need", is_borrowing: false, borrowing_purpose: "", amount: "", note: "", date: todayStr() });
             }}
             onSubmit={addTransaction}
             token={token}
@@ -1724,6 +1827,9 @@ export default function LocApp() {
           isOpen={showSandbox}
           onClose={() => setShowSandbox(false)}
           onSimulateBackfillYesterday={handleSimulateBackfillYesterday}
+          onSimulateBorrowingEssential={() => handleSimulateBorrowing("need")}
+          onSimulateBorrowingDesire={() => handleSimulateBorrowing("want")}
+          borrowingAnalytics={borrowingAnalytics}
           onPreviewMondayModal={() => setWeeklyFocusOpen(true)}
           loggingStreak={loggingStreak}
           currentWeekRecordedDays={currentWeekReport?.recordedDays || 0}
@@ -2280,11 +2386,13 @@ function TransactionsTab({
   balance = 0,
   onDelete,
   onEdit,
+  onMarkRepaid,
   onAdd,
   onOpenProfile,
   token,
   userId,
   safeToSpend,
+  budgetOverview,
   weeklyReportRecords = {},
 }) {
   const availableWeeks = useMemo(() => getAvailableWeeks(transactions), [transactions]);
@@ -2351,6 +2459,8 @@ function TransactionsTab({
       list = list.filter((t) => t.type === "expense" && t.nature !== "want");
     } else if (walletFilter === "want") {
       list = list.filter((t) => t.type === "expense" && t.nature === "want");
+    } else if (walletFilter === "borrowing") {
+      list = list.filter((t) => Boolean(t.is_borrowing) || t.cat === "borrowing" || t.category === "borrowing");
     }
 
     if (searchQuery.trim()) {
@@ -2392,6 +2502,7 @@ function TransactionsTab({
 
   const filterTabs = [
     { id: "all", label: "Tất cả" },
+    { id: "borrowing", label: "Khoản vay mượn" },
     { id: "expense", label: "Chi tiêu" },
     { id: "income", label: "Thu nhập" },
     { id: "need", label: "Thiết yếu" },
@@ -2934,11 +3045,12 @@ function TransactionsTab({
                             marginTop: 2,
                             display: "flex",
                             alignItems: "center",
+                            flexWrap: "wrap",
                             gap: 5,
                           }}
                         >
                           <span>{meta.label}</span>
-                          {t.type === "expense" && (
+                          {t.type === "expense" && !(Boolean(t.is_borrowing) || t.cat === "borrowing" || t.category === "borrowing") && (
                             <span
                               style={{
                                 fontSize: 9,
@@ -2952,6 +3064,57 @@ function TransactionsTab({
                             >
                               {t.nature === "want" ? "Mong muốn" : "Thiết yếu"}
                             </span>
+                          )}
+                          {(Boolean(t.is_borrowing) || t.cat === "borrowing" || t.category === "borrowing") && (
+                            <>
+                              <span
+                                style={{
+                                  fontSize: 9,
+                                  fontWeight: 700,
+                                  padding: "1px 6px",
+                                  borderRadius: 4,
+                                  background: t.nature === "want" ? "#EDE9FE" : "#FFEDD5",
+                                  color: t.nature === "want" ? "#5B21B6" : "#C2410C",
+                                  border: `1px solid ${t.nature === "want" ? "#DDD6FE" : "#FED7AA"}`,
+                                }}
+                              >
+                                {t.nature === "want" ? "Vay · Mong muốn" : "Vay · Thiết yếu"}
+                              </span>
+                              <span
+                                style={{
+                                  fontSize: 9,
+                                  fontWeight: 700,
+                                  padding: "1px 5px",
+                                  borderRadius: 4,
+                                  background: t.is_repaid ? "#ECFDF5" : "#F3F4F6",
+                                  color: t.is_repaid ? "#065F46" : "#4B5563",
+                                  border: `1px solid ${t.is_repaid ? "#A7F3D0" : "#E5E7EB"}`,
+                                }}
+                              >
+                                {t.is_repaid ? "Đã trả" : "Chưa trả"}
+                              </span>
+                              {!t.is_repaid && onMarkRepaid && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onMarkRepaid(t);
+                                  }}
+                                  style={{
+                                    fontSize: 9.5,
+                                    fontWeight: 700,
+                                    padding: "2px 7px",
+                                    borderRadius: 99,
+                                    border: `1px solid ${T.teal}`,
+                                    background: "rgba(31, 111, 99, 0.08)",
+                                    color: T.tealDark,
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  Đánh dấu đã trả nợ
+                                </button>
+                              )}
+                            </>
                           )}
                         </div>
                       </div>
@@ -4634,6 +4797,7 @@ function AddTxModal({ form, setForm, onClose, onSubmit, token, onSaveMultiple, b
                             setForm((f) => ({
                               ...f,
                               cat: c.id,
+                              is_borrowing: c.id === "borrowing" ? true : f.is_borrowing,
                               nature: (c.id === "entertainment" || c.id === "shopping") ? "want" : (f.type === "expense" ? f.nature : "need"),
                             }));
                             setShowCatList(false);
@@ -4687,9 +4851,62 @@ function AddTxModal({ form, setForm, onClose, onSubmit, token, onSaveMultiple, b
                 )}
               </div>
 
-              {/* Bố cục Thiết yếu (Needs) & Mong muốn (Wants) - Đã xóa dòng tiêu đề PHÂN LOẠI TƯ DUY TÀI CHÍNH */}
+              {/* Công tắc/Thẻ chọn nhanh Khoản vay mượn / Ứng trước */}
               {form.type === "expense" && (
                 <div style={{ marginBottom: 12 }}>
+                  <button
+                    type="button"
+                    onClick={() => setForm((f) => {
+                      const nextBorrow = !(f.is_borrowing || f.cat === "borrowing");
+                      return {
+                        ...f,
+                        is_borrowing: nextBorrow,
+                        cat: !nextBorrow && f.cat === "borrowing" ? "" : f.cat,
+                        borrowing_purpose: nextBorrow ? f.borrowing_purpose : "",
+                      };
+                    })}
+                    style={{
+                      width: "100%",
+                      padding: "9px 12px",
+                      borderRadius: 10,
+                      border: `1.5px solid ${(form.is_borrowing || form.cat === "borrowing") ? "#EA580C" : T.border}`,
+                      background: (form.is_borrowing || form.cat === "borrowing") ? "#FFF7ED" : T.card,
+                      color: (form.is_borrowing || form.cat === "borrowing") ? "#C2410C" : T.inkSoft,
+                      fontSize: 12,
+                      fontWeight: 700,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <Landmark size={14} color={(form.is_borrowing || form.cat === "borrowing") ? "#EA580C" : T.inkSoft} />
+                      <span>Khoản vay mượn / Ứng trước</span>
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        padding: "2px 8px",
+                        borderRadius: 99,
+                        background: (form.is_borrowing || form.cat === "borrowing") ? "#EA580C" : T.paperLine,
+                        color: (form.is_borrowing || form.cat === "borrowing") ? "#FFFFFF" : T.inkSoft,
+                      }}
+                    >
+                      {(form.is_borrowing || form.cat === "borrowing") ? "Đang bật" : "Không"}
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {/* Bố cục Thiết yếu (Needs) & Mong muốn (Wants) */}
+              {form.type === "expense" && (
+                <div style={{ marginBottom: 12 }}>
+                  {(form.is_borrowing || form.cat === "borrowing") && (
+                    <div style={{ fontSize: 11, fontWeight: 700, color: "#9A3412", marginBottom: 6 }}>
+                      Mục đích khoản vay (Bắt buộc chọn nhóm):
+                    </div>
+                  )}
                   <div style={{ display: "flex", gap: 8 }}>
                     <button
                       type="button"
@@ -4718,6 +4935,87 @@ function AddTxModal({ form, setForm, onClose, onSubmit, token, onSaveMultiple, b
                       🟡 Mong muốn (Wants)
                     </button>
                   </div>
+
+                  {/* Hàng thẻ gợi ý mục đích 1 chạm khi là Khoản vay mượn */}
+                  {(form.is_borrowing || form.cat === "borrowing") && (
+                    <div
+                      style={{
+                        marginTop: 8,
+                        padding: "9px 10px",
+                        borderRadius: 10,
+                        background: "#FFF7ED",
+                        border: "1px solid #FED7AA",
+                      }}
+                    >
+                      <div style={{ fontSize: 10.5, fontWeight: 700, color: "#9A3412", marginBottom: 6 }}>
+                        Chọn nhanh mục đích vay (1 chạm):
+                      </div>
+                      <div style={{ fontSize: 10, fontWeight: 600, color: "#065F46", marginBottom: 4 }}>
+                        Nhóm Thiết yếu:
+                      </div>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginBottom: 7 }}>
+                        {BORROWING_PURPOSES.need.map((p) => {
+                          const active = form.borrowing_purpose === p && form.nature !== "want";
+                          return (
+                            <button
+                              key={p}
+                              type="button"
+                              onClick={() => setForm((f) => ({
+                                ...f,
+                                nature: "need",
+                                borrowing_purpose: p,
+                                note: f.note ? f.note : p,
+                              }))}
+                              style={{
+                                fontSize: 10.5,
+                                fontWeight: active ? 700 : 500,
+                                padding: "4px 8px",
+                                borderRadius: 99,
+                                border: `1px solid ${active ? "#059669" : "#A7F3D0"}`,
+                                background: active ? "#059669" : "#ECFDF5",
+                                color: active ? "#FFFFFF" : "#065F46",
+                                cursor: "pointer",
+                              }}
+                            >
+                              {p}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div style={{ fontSize: 10, fontWeight: 600, color: "#92400E", marginBottom: 4 }}>
+                        Nhóm Mong muốn:
+                      </div>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                        {BORROWING_PURPOSES.want.map((p) => {
+                          const active = form.borrowing_purpose === p && form.nature === "want";
+                          return (
+                            <button
+                              key={p}
+                              type="button"
+                              onClick={() => setForm((f) => ({
+                                ...f,
+                                nature: "want",
+                                borrowing_purpose: p,
+                                note: f.note ? f.note : p,
+                              }))}
+                              style={{
+                                fontSize: 10.5,
+                                fontWeight: active ? 700 : 500,
+                                padding: "4px 8px",
+                                borderRadius: 99,
+                                border: `1px solid ${active ? "#D97706" : "#FDE68A"}`,
+                                background: active ? "#D97706" : "#FFFBEB",
+                                color: active ? "#FFFFFF" : "#92400E",
+                                cursor: "pointer",
+                              }}
+                            >
+                              {p}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -5326,11 +5624,51 @@ function AiConfirmPanel({ aiResult, editableTxs, setEditableTxs, splitPeople, se
                 <X size={13} />
               </button>
             </div>
-            <input
-              type="date" value={t.date}
-              onChange={(e) => updateTx(idx, "date", e.target.value)}
-              style={{ fontSize: 11, border: "none", background: "transparent", color: T.inkSoft, cursor: "pointer" }}
-            />
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+              <input
+                type="date" value={t.date}
+                onChange={(e) => updateTx(idx, "date", e.target.value)}
+                style={{ fontSize: 11, border: "none", background: "transparent", color: T.inkSoft, cursor: "pointer" }}
+              />
+              {t.type === "expense" && (
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <button
+                    type="button"
+                    onClick={() => updateTx(idx, "is_borrowing", !t.is_borrowing)}
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 700,
+                      padding: "2px 7px",
+                      borderRadius: 99,
+                      border: `1px solid ${t.is_borrowing ? "#EA580C" : T.border}`,
+                      background: t.is_borrowing ? "#FFEDD5" : T.paper,
+                      color: t.is_borrowing ? "#C2410C" : T.inkSoft,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {t.is_borrowing ? "💳 Khoản vay mượn" : "+ Đánh dấu vay"}
+                  </button>
+                  {t.is_borrowing && (
+                    <button
+                      type="button"
+                      onClick={() => updateTx(idx, "nature", t.nature === "want" ? "need" : "want")}
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        padding: "2px 7px",
+                        borderRadius: 99,
+                        border: `1px solid ${t.nature === "want" ? "#DDD6FE" : "#FED7AA"}`,
+                        background: t.nature === "want" ? "#EDE9FE" : "#FFF7ED",
+                        color: t.nature === "want" ? "#5B21B6" : "#C2410C",
+                        cursor: "pointer",
+                      }}
+                    >
+                      {t.nature === "want" ? "Vay · Mong muốn" : "Vay · Thiết yếu"}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         );
       })}

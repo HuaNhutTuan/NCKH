@@ -29,9 +29,12 @@ SCHEMA (trả về JSON thuần, KHÔNG bọc trong markdown code block):
   "transactions": [
     {
       "type": "expense" | "income",
-      "category": "food" | "transport" | "study" | "entertainment" | "housing" | "shopping" | "health" | "other" | "scholarship" | "allowance" | "parttime" | "other_income",
+      "category": "food" | "transport" | "study" | "entertainment" | "housing" | "shopping" | "health" | "borrowing" | "other" | "scholarship" | "allowance" | "parttime" | "other_income",
       "amount": <số tiền VND dạng số nguyên, không có dấu chấm/phẩy>,
       "note": "<mô tả ngắn gọn tiếng Việt>",
+      "nature": "need" | "want",
+      "is_borrowing": true | false,
+      "borrowing_purpose": "<mục đích vay nếu is_borrowing=true, ví dụ 'Ăn uống hàng ngày', 'Tiền trọ / Điện nước', 'Học tập / Tài liệu', 'Y tế / Khẩn cấp', 'Đi lại bắt buộc', 'Mua sắm cá nhân', 'Ăn vặt / Trà sữa', 'Giải trí / Đi chơi', hoặc chuỗi rỗng>",
       "date": "<YYYY-MM-DD, mặc định hôm nay nếu không rõ>"
     }
   ],
@@ -83,7 +86,13 @@ QUY TẮC BẮT BUỘC VỀ THU NHẬP (income) VÀ CHI TIÊU (expense):
    - Người dùng cho người khác tiền hoặc cho mượn: "tôi cho bạn", "mình cho em", "cho nó mượn", "cho vay".
    - Bị rơi mất tiền, bị phạt: "bị rơi tiền", "bị phạt giao thông".
 
-3. QUY TẮC CHUNG KHÁC:
+3. QUY TẮC NHẬN DIỆN KHOẢN VAY MƯỢN (is_borrowing):
+   - Khi nội dung có các từ khóa như "vay", "mượn", "ứng tiền", "trả sau", "nợ bạn" (người dùng đi vay/mượn hoặc chi tiêu bằng tiền vay, KHÔNG phải cho người khác mượn):
+     + Đặt is_borrowing = true, type = "expense".
+     + Chọn danh mục chi tiêu cụ thể phù hợp (vd: food, housing, study, health, transport, shopping, entertainment) hoặc "borrowing" nếu không rõ danh mục cụ thể.
+     + Phân loại nature ("need" cho Thiết yếu: ăn uống, tiền trọ, điện nước, học tập, y tế, đi lại bắt buộc; "want" cho Mong muốn: mua sắm cá nhân, ăn vặt, trà sữa, giải trí, đi chơi) và điền borrowing_purpose phù hợp.
+
+4. QUY TẮC CHUNG KHÁC:
    - Số tiền VND: "k" hoặc "K" → nhân 1000; "tr" hoặc "triệu" → nhân 1.000.000; "đ" → giữ nguyên.
    - Phát hiện chi tiêu nhóm khi: thấy từ "cùng N người", "chia", "mấy đứa", "tiền phòng trọ", số người được đề cập rõ ràng.
    - Nếu không tìm thấy thông tin tài chính rõ ràng: trả về mảng transactions rỗng và confidence = "low".
@@ -142,18 +151,28 @@ function parseGeminiJson(text) {
   // Validate và làm sạch dữ liệu
   const validCategories = [
     "food", "transport", "study", "entertainment", "housing",
-    "shopping", "health", "other", "scholarship", "allowance",
+    "shopping", "health", "borrowing", "other", "scholarship", "allowance",
     "parttime", "other_income",
   ];
   const validTypes = ["income", "expense"];
 
-  const transactions = (parsed.transactions || []).map((t) => ({
-    type: validTypes.includes(t.type) ? t.type : "expense",
-    category: validCategories.includes(t.category) ? t.category : "other",
-    amount: Math.abs(Math.round(Number(t.amount) || 0)),
-    note: String(t.note || "").slice(0, 200),
-    date: /^\d{4}-\d{2}-\d{2}$/.test(t.date) ? t.date : TODAY(),
-  })).filter((t) => t.amount > 0);
+  const transactions = (parsed.transactions || []).map((t) => {
+    const cat = validCategories.includes(t.category) ? t.category : "other";
+    const isBorrowing = Boolean(t.is_borrowing) || cat === "borrowing";
+    const nature = ["need", "want"].includes(t.nature)
+      ? t.nature
+      : (["entertainment", "shopping"].includes(cat) ? "want" : "need");
+    return {
+      type: validTypes.includes(t.type) ? t.type : "expense",
+      category: cat,
+      amount: Math.abs(Math.round(Number(t.amount) || 0)),
+      note: String(t.note || "").slice(0, 200),
+      nature,
+      is_borrowing: isBorrowing,
+      borrowing_purpose: isBorrowing ? String(t.borrowing_purpose || "").slice(0, 120) : "",
+      date: /^\d{4}-\d{2}-\d{2}$/.test(t.date) ? t.date : TODAY(),
+    };
+  }).filter((t) => t.amount > 0);
 
   const groupExpense = parsed.groupExpense || { detected: false, totalAmount: 0, suggestedPeople: 0, reason: "" };
 
@@ -203,7 +222,11 @@ function parseSingleClause(clause) {
   const isOutgoingGiving = /(?:tôi|tao|mình|em)\s+cho\s+(?:bạn|mượn|vay|nó|em|anh|chị|ai|người)/i.test(text) ||
                            /(?:cho\s+(?:bạn|nó|người khác)\s+mượn|cho\s+vay|cho\s+mượn)/i.test(text);
 
+  const isBorrowingKeyword = !isOutgoingGiving &&
+    /(?:\bvay\b|\bmượn\b|ứng\s*tiền|trả\s*sau|nợ\s*bạn|ứng\s*trước)/i.test(text);
+
   const isIncomeReceiving =
+    !isBorrowingKeyword && (
     /(?:được\s+(?:cộng|chuyển|cho|tặng|biếu|lì\s*xì|thưởng|trả|gửi|hoàn|thối|bắn|nạp|chu\s*cấp))/i.test(text) ||
     /(?:nhặt|lượm|lụm)\s+được/i.test(text) ||
     /trúng\s*(?:số|thưởng|giải|vé\s*số|minigame|độc\s*đắc)/i.test(text) ||
@@ -213,7 +236,7 @@ function parseSingleClause(clause) {
     /(?:gia\s*đình|ba\s*mẹ|bố\s*mẹ|tiền\s*quê|tiền\s*nhà)\s*gửi/i.test(text) ||
     /(?:bán\s*(?:được|sách|đồ|quần|áo|xe|ve\s*chai)|thanh\s*lý|thu\s*(?:về|được)|trả\s*nợ\s*(?:cho\s*(?:tôi|mình|em))?|bạn\s+trả\s*nợ|hoàn\s*tiền|cashback)/i.test(text) ||
     /(?:nhận\s*(?:được|tiền|lương|thưởng)|chuyển\s*khoản\s*nhận|ting\s*ting)/i.test(text) ||
-    /(?:kiếm\s*được|chạy\s*(?:grab|be|ship)\s*được)/i.test(text);
+    /(?:kiếm\s*được|chạy\s*(?:grab|be|ship)\s*được)/i.test(text));
 
   if (!isOutgoingGiving && isIncomeReceiving) {
     type = "income";
@@ -241,6 +264,8 @@ function parseSingleClause(clause) {
       category = "shopping";
     } else if (/(thuốc|khám|bệnh|viện|bác sĩ|nha khoa)/i.test(text)) {
       category = "health";
+    } else if (isBorrowingKeyword) {
+      category = "borrowing";
     } else {
       category = "other";
     }
@@ -251,7 +276,34 @@ function parseSingleClause(clause) {
   if (!cleanNote) cleanNote = type === "income" ? "Khoản thu" : "Chi tiêu";
   cleanNote = cleanNote.charAt(0).toUpperCase() + cleanNote.slice(1);
 
-  return { type, category, amount, note: cleanNote, date: TODAY() };
+  const isWantByContext =
+    ["entertainment", "shopping"].includes(category) ||
+    /(trà sữa|ăn vặt|snack|cafe|cà phê|giải trí|đi chơi|mua sắm|quần áo|giày|mỹ phẩm|game|phim)/i.test(text);
+  const nature = type === "expense" && isWantByContext ? "want" : "need";
+
+  let borrowingPurpose = "";
+  if (type === "expense" && isBorrowingKeyword) {
+    if (category === "housing" || /(trọ|điện|nước|phòng)/i.test(text)) borrowingPurpose = "Tiền trọ / Điện nước";
+    else if (category === "study" || /(học|sách|tài liệu|học phí)/i.test(text)) borrowingPurpose = "Học tập / Tài liệu";
+    else if (category === "health" || /(thuốc|khám|bệnh|y tế)/i.test(text)) borrowingPurpose = "Y tế / Khẩn cấp";
+    else if (category === "transport" || /(xe|xăng|bus|đi lại)/i.test(text)) borrowingPurpose = "Đi lại bắt buộc";
+    else if (/(trà sữa|ăn vặt|cafe|cà phê)/i.test(text)) borrowingPurpose = "Ăn vặt / Trà sữa";
+    else if (category === "shopping" || /(mua sắm|áo|quần|giày|shopee)/i.test(text)) borrowingPurpose = "Mua sắm cá nhân";
+    else if (category === "entertainment" || /(chơi|phim|game|giải trí)/i.test(text)) borrowingPurpose = "Giải trí / Đi chơi";
+    else if (category === "food") borrowingPurpose = "Ăn uống hàng ngày";
+    else borrowingPurpose = cleanNote;
+  }
+
+  return {
+    type,
+    category,
+    amount,
+    note: cleanNote,
+    nature,
+    is_borrowing: type === "expense" && isBorrowingKeyword,
+    borrowing_purpose: borrowingPurpose,
+    date: TODAY(),
+  };
 }
 
 function tryFastParseVietnamese(rawText, targetTx = null) {

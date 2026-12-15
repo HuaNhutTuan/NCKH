@@ -22,14 +22,18 @@ CREATE TABLE IF NOT EXISTS users (
 
 -- Giao dịch thu/chi, gắn với user_id
 CREATE TABLE IF NOT EXISTS transactions (
-  id          INT AUTO_INCREMENT PRIMARY KEY,
-  user_id     INT NOT NULL,
-  type        ENUM('income','expense') NOT NULL,
-  category    VARCHAR(50)   NOT NULL,
-  amount      DECIMAL(14,2) NOT NULL,
-  note        VARCHAR(255)  DEFAULT '',
-  tx_date     DATE          NOT NULL,
-  created_at  TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
+  id                INT AUTO_INCREMENT PRIMARY KEY,
+  user_id           INT NOT NULL,
+  type              ENUM('income','expense') NOT NULL,
+  category          VARCHAR(50)   NOT NULL,
+  amount            DECIMAL(14,2) NOT NULL,
+  note              VARCHAR(255)  DEFAULT '',
+  nature            VARCHAR(10)   DEFAULT 'need',
+  is_borrowing      TINYINT(1)    DEFAULT 0,
+  borrowing_purpose VARCHAR(120)  DEFAULT '',
+  is_repaid         TINYINT(1)    DEFAULT 0,
+  tx_date           DATE          NOT NULL,
+  created_at        TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   INDEX idx_user_date (user_id, tx_date)
 ) ENGINE=InnoDB;

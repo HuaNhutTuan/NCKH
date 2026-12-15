@@ -142,6 +142,19 @@ async function initDB() {
       await conn.query("ALTER TABLE transactions ADD COLUMN is_goal_disbursement TINYINT(1) DEFAULT 0");
     } catch (e) { /* Đã có cột */ }
 
+    // Bổ sung các cột nhận diện & theo dõi khoản Vay mượn (Mục 2.6)
+    try {
+      await conn.query("ALTER TABLE transactions ADD COLUMN is_borrowing TINYINT(1) DEFAULT 0");
+    } catch (e) { /* Đã có cột */ }
+
+    try {
+      await conn.query("ALTER TABLE transactions ADD COLUMN borrowing_purpose VARCHAR(120) DEFAULT ''");
+    } catch (e) { /* Đã có cột */ }
+
+    try {
+      await conn.query("ALTER TABLE transactions ADD COLUMN is_repaid TINYINT(1) DEFAULT 0");
+    } catch (e) { /* Đã có cột */ }
+
     // Bảng Quỹ mục tiêu (Hũ mẹ - Quỹ con bên trong Hũ tiết kiệm)
     await conn.query(`
       CREATE TABLE IF NOT EXISTS savings_goals (
