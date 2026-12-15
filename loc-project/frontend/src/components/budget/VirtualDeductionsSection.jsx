@@ -134,7 +134,7 @@ export default function VirtualDeductionsSection({
   transactions = [],
   virtualDeductions = [],
   setVirtualDeductions,
-  safeToSpend,
+  budgetOverview = null,
   recurringAiState,
   onVirtualTxCreated,
   priorityGoal = null,
@@ -220,9 +220,9 @@ export default function VirtualDeductionsSection({
     return { currentDayVN: d, daysInMonthVN: new Date(y, m, 0).getDate() };
   }, []);
 
-  const reservedTotal = safeToSpend?.virtualReserved || 0;
-  const actualAvailable = safeToSpend?.actualAvailable || 0;
-  const isOverBudget = safeToSpend?.isVirtualOverBudget;
+  const reservedTotal = budgetOverview?.virtualReserved || 0;
+  const actualAvailable = budgetOverview?.availableBeforeSpend ?? budgetOverview?.actualAvailable ?? 0;
+  const isOverBudget = Boolean(budgetOverview?.isVirtualOverBudget);
 
   function openSurvey() {
     setSurveyStep(1);

@@ -100,16 +100,15 @@ export function computeBudgetThresholds({
   transactions = [],
   budgets = {},
   budgetPlan = null,
-  safeToSpend = null,
+  budgetOverview = null,
   catMetaFn = null,
 }) {
-  const cycleId = safeToSpend?.nextPaydayStr || "current";
-  const daysRemaining = safeToSpend?.daysRemaining || 1;
-  const actualAvailableRemaining = Math.max(0, Number(safeToSpend?.actualAvailable) || 0);
-
-  // Tổng chi phát sinh trong tháng/kỳ hiện tại (không tính khoản Khấu trừ ảo đã giữ chỗ)
   const nowVN = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date());
   const monthPrefix = nowVN.slice(0, 7);
+  const cycleId = monthPrefix;
+  const [yNum, mNum, dNum] = nowVN.split("-").map(Number);
+  const daysInMonth = new Date(yNum, mNum, 0).getDate();
+  const daysRemaining = Math.max(1, daysInMonth - dNum + 1);
 
   let cycleExpenses = 0;
   const byCat = {};
@@ -129,31 +128,35 @@ export function computeBudgetThresholds({
     }
   });
 
-  // Nếu Actual_Available còn lại <= 0 và đã vượt/âm hoặc không còn tiền -> coi như 100%
-  const cycleTotalAvailable = actualAvailableRemaining + cycleExpenses;
+  const totalBudget = Number(budgetPlan?.total_budget) || Number(budgetOverview?.totalBudget) || 0;
+  const savingsAllocated = Number(budgetOverview?.savingsAllocated) || 0;
+  const virtualReserved = Number(budgetOverview?.virtualReserved) || 0;
+  const availableBeforeSpend = Math.max(0, totalBudget - savingsAllocated - virtualReserved);
+  const actualAvailableRemaining = Math.max(0, availableBeforeSpend - cycleExpenses);
+  const isVirtualOverBudget = totalBudget > 0 && (savingsAllocated + virtualReserved) > totalBudget;
+
   let overallUsagePct = 0;
   let overallOverAmount = 0;
 
-  if (safeToSpend?.isVirtualOverBudget) {
-    overallUsagePct = 100;
-    overallOverAmount = Math.max(
-      0,
-      (safeToSpend?.savingsAllocated || 0) +
-        (safeToSpend?.virtualReserved || 0) -
-        (safeToSpend?.usableBalance || 0)
-    );
-  } else if (actualAvailableRemaining <= 0) {
-    overallUsagePct = 100;
+  if (totalBudget <= 0) {
+    overallUsagePct = 0;
     overallOverAmount = 0;
-  } else if (cycleTotalAvailable > 0) {
-    overallUsagePct = (cycleExpenses / cycleTotalAvailable) * 100;
+  } else if (isVirtualOverBudget) {
+    overallUsagePct = 100;
+    overallOverAmount = Math.max(0, (savingsAllocated + virtualReserved) - totalBudget);
+  } else if (availableBeforeSpend <= 0) {
+    overallUsagePct = cycleExpenses > 0 ? 100 : 0;
+    overallOverAmount = cycleExpenses;
+  } else {
+    overallUsagePct = (cycleExpenses / availableBeforeSpend) * 100;
+    overallOverAmount = Math.max(0, cycleExpenses - availableBeforeSpend);
   }
 
   const overallScope = {
     scopeId: "overall",
     name: "ngân sách",
     spent: cycleExpenses,
-    limit: cycleTotalAvailable,
+    limit: availableBeforeSpend,
     remaining: actualAvailableRemaining,
     overAmount: overallOverAmount,
     usagePercent: overallUsagePct,

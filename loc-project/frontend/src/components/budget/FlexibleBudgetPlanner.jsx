@@ -34,6 +34,10 @@ const HOUSING_VD_RX = /trọ|thuê nhà|điện|nước|wifi|rác|ktx|ký túc/i
 
 export default function FlexibleBudgetPlanner({
   budgetPlan,
+  budgetOverview = null,
+  budgetThresholds = null,
+  userSettings = null,
+  onUpdateSettings = null,
   onSavePlan,
   transactions = [],
   virtualDeductions = [],
@@ -67,6 +71,10 @@ export default function FlexibleBudgetPlanner({
   );
   const [customMode, setCustomMode] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [paydayDraft, setPaydayDraft] = useState(userSettings?.payday_day || 1);
+  useEffect(() => {
+    setPaydayDraft(userSettings?.payday_day || 1);
+  }, [userSettings?.payday_day]);
 
   // Accordion & inline category cap editor states
   const [expandedGroups, setExpandedGroups] = useState({});
@@ -156,6 +164,9 @@ export default function FlexibleBudgetPlanner({
         priority_items: nextItems,
         category_caps: nextCaps,
       });
+      if (collapseAfter && onUpdateSettings && paydayDraft !== (userSettings?.payday_day || 1)) {
+        onUpdateSettings({ payday_day: paydayDraft, emergency_reserve: 0 });
+      }
       if (collapseAfter) {
         setIsEditingPlan(false);
         setCustomMode(false);
@@ -563,6 +574,23 @@ export default function FlexibleBudgetPlanner({
             </div>
           )}
 
+          {/* Tùy chọn gọn Ngày bắt đầu chu kỳ (mặc định ngày 01) */}
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, background: T.paper, borderRadius: 9, padding: "7px 10px", marginBottom: 10, border: `1px solid ${T.border}` }}>
+            <span style={{ fontSize: 11.5, fontWeight: 600, color: T.ink }}>Ngày bắt đầu chu kỳ:</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+              <span style={{ fontSize: 11, color: T.inkSoft }}>Ngày</span>
+              <input
+                type="number"
+                min={1}
+                max={31}
+                value={paydayDraft}
+                onChange={(e) => setPaydayDraft(Math.min(31, Math.max(1, parseInt(e.target.value, 10) || 1)))}
+                style={{ width: 46, padding: "3px 5px", borderRadius: 6, border: `1px solid ${T.border}`, fontSize: 12, textAlign: "center", background: T.card, fontWeight: 700, color: T.tealDark }}
+              />
+              <span style={{ fontSize: 11, color: T.inkSoft }}>hàng tháng</span>
+            </div>
+          </div>
+
           {/* Nút Lưu & Hủy trong Chế độ Điều chỉnh */}
           <div style={{ display: "flex", gap: 8 }}>
             {hasSavedPlan && (
@@ -610,6 +638,61 @@ export default function FlexibleBudgetPlanner({
           </div>
         </div>
       )}
+
+      {/* ── THANH TIẾN TRÌNH CẢNH BÁO ĐA NGƯỠNG (75% - 90% - 100%) NGAY TRONG THẺ NGÂN SÁCH KỲ NÀY ── */}
+      {totalBudget > 0 && budgetThresholds?.overall && (() => {
+        const ov = budgetThresholds.overall;
+        const vis = ov.visual;
+        const pctWidth = Math.min(100, Math.max(0, Number(ov.usagePercent) || 0));
+        const showRecovery = ov.usagePercent >= 100 && (budgetOverview?.actualAvailable || 0) <= 0;
+        return (
+          <div style={{ marginBottom: 12 }}>
+            <div style={{ background: T.paper, borderRadius: 10, padding: "9px 11px", border: `1px solid ${vis.tier >= 100 ? "rgba(220,38,38,0.4)" : T.border}` }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 5, gap: 6 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: T.ink }}>
+                  Ngân sách khả dụng thực tế: <strong style={{ color: T.tealDark }}>{fmtVND(budgetOverview?.actualAvailable || 0)}</strong>
+                </span>
+                <span style={{
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  padding: "2px 7px",
+                  borderRadius: 8,
+                  background: vis.badgeBg,
+                  color: vis.badgeText,
+                }}>
+                  {vis.label}
+                </span>
+              </div>
+              <div style={{ height: 7, borderRadius: 99, background: "#E5E0D0", overflow: "hidden" }}>
+                <div style={{ width: `${pctWidth}%`, height: "100%", background: vis.color, borderRadius: 99, transition: "width 0.25s ease, background 0.25s ease" }} />
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: T.inkSoft, marginTop: 4 }}>
+                <span>Đã chi: {fmtVND(ov.spent)}</span>
+                <span>Khả dụng trước chi: {fmtVND(ov.limit)}</span>
+              </div>
+            </div>
+
+            {showRecovery && (
+              <div style={{
+                background: "#FEF2F2",
+                border: "1px solid rgba(220, 38, 38, 0.35)",
+                borderRadius: 10,
+                padding: "9px 11px",
+                marginTop: 8,
+              }}>
+                <div style={{ fontSize: 11.5, fontWeight: 700, color: "#991B1B", display: "flex", alignItems: "center", gap: 5, marginBottom: 3 }}>
+                  <AlertTriangle size={13} color="#DC2626" />
+                  <span>Giải pháp phục hồi ngân sách</span>
+                </div>
+                <div style={{ fontSize: 11, color: "#7F1D1D", lineHeight: 1.45 }}>
+                  • Tạm dừng các khoản chi <strong>Mong muốn</strong> đến hết kỳ.<br />
+                  • Mở nhóm bên dưới để điều chỉnh lại trần danh mục hoặc tăng ngân sách kỳ này.
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* ── THANH PHÂN BỔ TỔNG QUAN ── */}
       <div

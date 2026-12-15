@@ -210,7 +210,7 @@ function detectLatteFactor(expenses, totalExpense) {
 /**
  * Tính toàn bộ số liệu cho một tuần (Thứ 2 -> Chủ nhật)
  */
-export function computeWeeklyReport(transactions = [], weekMondayYMD, catMetaFn, safeToSpend = null) {
+export function computeWeeklyReport(transactions = [], weekMondayYMD, catMetaFn, budgetOverview = null) {
   const todayYMD = getTodayVN();
   const currentMondayYMD = getMondayOfWeek(todayYMD);
   const weekSundayYMD = addDaysYMD(weekMondayYMD, 6);
@@ -324,10 +324,12 @@ export function computeWeeklyReport(transactions = [], weekMondayYMD, catMetaFn,
   // Phát hiện Latte Factor
   const latteFactor = detectLatteFactor(expenses, totalExpense);
 
-  // Thông tin ngân sách tháng / Safe-to-Spend
-  const dailySafeLimit = safeToSpend?.dailyLimit || 0;
-  const daysRemainingInCycle = safeToSpend?.daysRemaining || 15;
-  const remainingBudget = dailySafeLimit * daysRemainingInCycle;
+  // Thông tin ngân sách khả dụng trong kỳ
+  const todayParts = getTodayVN().split("-").map(Number);
+  const daysInMonth = new Date(todayParts[0], todayParts[1], 0).getDate();
+  const daysRemainingInCycle = Math.max(1, daysInMonth - todayParts[2] + 1);
+  const remainingBudget = budgetOverview?.actualAvailable || 0;
+  const dailySafeLimit = Math.round(remainingBudget / daysRemainingInCycle);
 
   return {
     weekId: weekMondayYMD,

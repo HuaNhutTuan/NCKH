@@ -22,7 +22,7 @@ const INCOME_CATS = [
 
 const fmtVND = (n) => Math.round(n).toLocaleString("vi-VN") + " đ";
 
-export default function EditTxModal({ tx, onClose, onSave, onDelete, safeToSpend }) {
+export default function EditTxModal({ tx, onClose, onSave, onDelete }) {
   if (!tx) return null;
 
   const [form, setForm] = useState({

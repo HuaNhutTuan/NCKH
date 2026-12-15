@@ -462,80 +462,38 @@ export default function LocApp() {
     .filter(([id, limit]) => (stats.byCat[id] || 0) > limit)
     .map(([id]) => catMeta(id).label);
 
-  // ---------- Safe-to-Spend (Hạn mức hàng ngày cho sinh viên) ----------
-  const safeToSpend = useMemo(() => {
-    const todayObj = new Date();
-    const currentDay = todayObj.getDate();
-    const currentYear = todayObj.getFullYear();
-    const currentMonth = todayObj.getMonth();
-
-    const payday = Math.min(31, Math.max(1, userSettings?.payday_day || 1));
-
-    // Helper: Tính số ngày tối đa trong tháng (xử lý chuẩn tháng 2 và tháng 30 ngày)
-    const getDaysInMonth = (year, month) => new Date(year, month + 1, 0).getDate();
-
-    let nextPayday;
-    const daysInCurrentMonth = getDaysInMonth(currentYear, currentMonth);
-    const clampedPaydayCurrent = Math.min(payday, daysInCurrentMonth);
-
-    if (currentDay < clampedPaydayCurrent) {
-      nextPayday = new Date(currentYear, currentMonth, clampedPaydayCurrent);
-    } else {
-      const daysInNextMonth = getDaysInMonth(currentYear, currentMonth + 1);
-      const clampedPaydayNext = Math.min(payday, daysInNextMonth);
-      nextPayday = new Date(currentYear, currentMonth + 1, clampedPaydayNext);
-    }
-
-    const startOfToday = new Date(currentYear, currentMonth, currentDay);
-    const diffMs = nextPayday.getTime() - startOfToday.getTime();
-    const daysRemaining = Math.max(1, Math.round(diffMs / (1000 * 3600 * 24)));
-
-    const today = todayStr();
-    // Chi tiêu phát sinh hôm nay (loại trừ khoản chi từ Khấu trừ ảo và Giải ngân Quỹ mục tiêu để không làm tụt Hạn mức ngày)
-    const todayExpenses = transactions
-      .filter((t) => t.type === "expense" && t.date === today && !t.is_virtual_deduction && !t.is_goal_disbursement)
-      .reduce((s, t) => s + t.amount, 0);
-
-    // Tổng nguồn thu/ngân sách kỳ này (số dư hiện tại)
-    const usableBalance = Math.max(0, stats.balance);
-    // Số tiền đã trích vào Hũ tiết kiệm (tách khỏi ngân sách chi tiêu hàng ngày)
+  // ---------- Ngân sách khả dụng thực tế (Actual_Available) theo Bảng X ----------
+  const budgetOverview = useMemo(() => {
+    const nowVN = getTodayVN();
+    const monthPrefix = nowVN.slice(0, 7);
+    const totalBudget = Math.max(0, Number(budgetPlan?.total_budget) || 0);
     const savingsAllocated = Math.max(0, Number(savingsJar?.balance) || 0);
-    // Tổng khấu trừ ảo = Tổng các khoản cố định đang ở trạng thái 'reserved' (Đang giữ chỗ)
     const virtualReserved = virtualDeductions
       .filter((d) => d.status === "reserved")
       .reduce((s, d) => s + (Number(d.expected_amount) || 0), 0);
 
-    const isVirtualOverBudget = (savingsAllocated + virtualReserved) > usableBalance;
-    // Ngân sách chi tiêu khả dụng: Actual_Available = Tổng nguồn thu - Số tiền đã trích Hũ tiết kiệm - Tổng Khấu trừ ảo đang giữ chỗ
-    const actualAvailable = Math.max(0, usableBalance - savingsAllocated - virtualReserved);
+    const cycleExpenses = transactions
+      .filter((t) => {
+        if (t.type !== "expense" || t.is_virtual_deduction || t.is_goal_disbursement) return false;
+        const d = String(t.transaction_date || t.date || "").slice(0, 10);
+        return d.startsWith(monthPrefix);
+      })
+      .reduce((s, t) => s + (Number(t.amount) || 0), 0);
 
-    // Tổng ngân sách phân bổ cho các ngày còn lại của chu kỳ (đã cộng lại khoản chi phát sinh hôm nay)
-    const totalAllocated = isVirtualOverBudget ? 0 : (actualAvailable + todayExpenses);
-    const dailyLimit = isVirtualOverBudget ? 0 : Math.max(0, Math.round(totalAllocated / daysRemaining));
-    const remainingToday = isVirtualOverBudget ? 0 : (dailyLimit - todayExpenses);
-    const isOverBudget = !isVirtualOverBudget && remainingToday < 0;
-    const overAmount = isOverBudget ? Math.abs(remainingToday) : 0;
-    const percentSpent = dailyLimit > 0 ? Math.min(100, Math.round((todayExpenses / dailyLimit) * 100)) : (todayExpenses > 0 ? 100 : 0);
-
-    const nextPaydayStr = `${String(nextPayday.getDate()).padStart(2, "0")}/${String(nextPayday.getMonth() + 1).padStart(2, "0")}`;
+    const availableBeforeSpend = Math.max(0, totalBudget - savingsAllocated - virtualReserved);
+    const actualAvailable = Math.max(0, availableBeforeSpend - cycleExpenses);
+    const isVirtualOverBudget = totalBudget > 0 && (savingsAllocated + virtualReserved) > totalBudget;
 
     return {
-      dailyLimit,
-      todayExpenses,
-      remainingToday,
-      isOverBudget,
-      overAmount,
-      percentSpent,
-      daysRemaining,
-      nextPaydayStr,
-      payday,
-      usableBalance,
+      totalBudget,
       savingsAllocated,
       virtualReserved,
+      cycleExpenses,
+      availableBeforeSpend,
       actualAvailable,
       isVirtualOverBudget,
     };
-  }, [transactions, stats.balance, userSettings, virtualDeductions, savingsJar?.balance]);
+  }, [transactions, budgetPlan?.total_budget, virtualDeductions, savingsJar?.balance]);
 
   // ---------- Multi-Tier Budget Threshold Engine (75% - 90% - 100%) ----------
   const budgetThresholds = useMemo(
@@ -544,10 +502,10 @@ export default function LocApp() {
         transactions,
         budgets,
         budgetPlan,
-        safeToSpend,
+        budgetOverview,
         catMetaFn: catMeta,
       }),
-    [transactions, budgets, budgetPlan, safeToSpend]
+    [transactions, budgets, budgetPlan, budgetOverview]
   );
 
   useEffect(() => {
@@ -564,15 +522,15 @@ export default function LocApp() {
   // ---------- Báo cáo tóm tắt tuần (Pop-up Sáng Thứ Hai) ----------
   const currentWeekId = useMemo(() => getMondayOfWeek(getTodayVN()), []);
   const currentWeekReport = useMemo(
-    () => computeWeeklyReport(transactions, currentWeekId, catMeta, safeToSpend),
-    [transactions, currentWeekId, safeToSpend]
+    () => computeWeeklyReport(transactions, currentWeekId, catMeta, budgetOverview),
+    [transactions, currentWeekId, budgetOverview]
   );
   const loggingStreak = useMemo(() => computeLoggingStreak(transactions), [transactions]);
 
   const lastCompletedWeekId = useMemo(() => getLastCompletedWeekId(), []);
   const lastCompletedWeekReport = useMemo(
-    () => computeWeeklyReport(transactions, lastCompletedWeekId, catMeta, safeToSpend),
-    [transactions, lastCompletedWeekId, safeToSpend]
+    () => computeWeeklyReport(transactions, lastCompletedWeekId, catMeta, budgetOverview),
+    [transactions, lastCompletedWeekId, budgetOverview]
   );
 
   function persistAiUserProfile(nextProfile) {
@@ -1224,7 +1182,7 @@ export default function LocApp() {
       actionContext = `THÔNG BÁO TỰ ĐỘNG TỪ HỆ THỐNG: Người dùng vừa yêu cầu hủy/xóa khoản "${updatedAction.note}" (${fmtVND(updatedAction.amount)}). Hệ thống đã XÓA hoàn toàn khoản này khỏi Sổ giao dịch và hoàn lại số dư. Hãy xác nhận bạn đã hủy khoản này giúp bạn ấy.`;
     } else if (autoRecorded.length > 0) {
       const summaryList = autoRecorded.map(t => `${t.note}: ${fmtVND(t.amount)} (${t.type === "income" ? "Khoản thu" : "Khoản chi"})`).join(", ");
-      actionContext = `THÔNG BÁO TỰ ĐỘNG TỪ HỆ THỐNG: Hệ thống vừa tự động ghi nhận ${autoRecorded.length} giao dịch sau vào Sổ giao dịch & Ngân sách của người dùng: [${summaryList}]. Trong câu trả lời, hãy xác nhận bạn đã ghi chép lại các khoản này vào sổ chi tiêu, đối chiếu nhanh với hạn mức Safe-to-Spend/thói quen của bạn ấy, rồi đưa ra lời khuyên hoặc câu hỏi phù hợp.`;
+      actionContext = `THÔNG BÁO TỰ ĐỘNG TỪ HỆ THỐNG: Hệ thống vừa tự động ghi nhận ${autoRecorded.length} giao dịch sau vào Sổ giao dịch & Ngân sách của người dùng: [${summaryList}]. Trong câu trả lời, hãy xác nhận bạn đã ghi chép lại các khoản này vào sổ chi tiêu, đối chiếu nhanh với ngân sách khả dụng/thói quen của bạn ấy, rồi đưa ra lời khuyên hoặc câu hỏi phù hợp.`;
     }
 
     let hasAddedBotMsg = false;
@@ -1452,7 +1410,7 @@ export default function LocApp() {
                 onOpenVoice={() => openAddModal("voice")}
                 onOpenImage={() => openAddModal("image")}
                 transactions={transactions}
-                safeToSpend={safeToSpend}
+                budgetOverview={budgetOverview}
                 budgetThresholds={budgetThresholds}
                 onOpenSettings={() => setShowSettings(true)}
                 onEditTx={(tx) => setEditingTx(tx)}
@@ -1470,7 +1428,7 @@ export default function LocApp() {
                   onOpenProfile={() => openProfileModal("account")}
                   token={token}
                   userId={user?.id}
-                  safeToSpend={safeToSpend}
+                  budgetOverview={budgetOverview}
                   weeklyReportRecords={weeklyReportRecords}
                 />
               </div>
@@ -1485,7 +1443,7 @@ export default function LocApp() {
                   byCat={stats.byCat}
                   userSettings={userSettings}
                   onUpdateSettings={updateSettings}
-                  safeToSpend={safeToSpend}
+                  budgetOverview={budgetOverview}
                   budgetThresholds={budgetThresholds}
                   token={token}
                   userId={user?.id}
@@ -1630,7 +1588,6 @@ export default function LocApp() {
             onSubmit={addTransaction}
             token={token}
             onSaveMultiple={addMultipleTransactions}
-            safeToSpend={safeToSpend}
             budgetThresholds={budgetThresholds}
             initialTab={initialAddTab}
           />
@@ -1643,13 +1600,12 @@ export default function LocApp() {
             onClose={() => setEditingTx(null)}
             onSave={editTransaction}
             onDelete={deleteTx}
-            safeToSpend={safeToSpend}
           />
         )}
 
         {/* Modal: Cài đặt */}
         {showSettings && (
-          <SafeToSpendSettingsModal
+          <SettingsModal
             userSettings={userSettings}
             reminderSettings={reminderState?.settings}
             taperingStatus={reminderState?.tapering}
@@ -1874,7 +1830,7 @@ export default function LocApp() {
 
 
 // ---------------- Home ----------------
-function HomeTab({ stats, pieData, overBudgetCats, onAdd, onOpenVoice, onOpenImage, transactions, safeToSpend, budgetThresholds, onOpenSettings, onEditTx, onDeleteTx }) {
+function HomeTab({ stats, pieData, overBudgetCats, onAdd, onOpenVoice, onOpenImage, transactions, budgetOverview, budgetThresholds, onOpenSettings, onEditTx, onDeleteTx }) {
   const recent = transactions.slice(0, 4);
 
   const [hideBalance, setHideBalance] = useState(() => {
@@ -1960,7 +1916,7 @@ function HomeTab({ stats, pieData, overBudgetCats, onAdd, onOpenVoice, onOpenIma
 
   return (
     <div>
-      {/* ── Smart Wallet Card: Số dư ví + Hạn mức Safe-to-Spend tích hợp ── */}
+      {/* ── Smart Wallet Card: Số dư ví + Ngân sách khả dụng kỳ này ── */}
       <div style={{
         marginTop: 10, background: `linear-gradient(145deg, ${T.tealDark}, #174b43)`,
         borderRadius: 18, padding: "18px 18px 14px",
@@ -1993,7 +1949,7 @@ function HomeTab({ stats, pieData, overBudgetCats, onAdd, onOpenVoice, onOpenIma
           </div>
           <button
             onClick={onOpenSettings}
-            title="Cài đặt hạn mức Safe-to-Spend"
+            title="Cài đặt"
             style={{
               background: "rgba(255,255,255,0.12)",
               border: "none",
@@ -2036,7 +1992,7 @@ function HomeTab({ stats, pieData, overBudgetCats, onAdd, onOpenVoice, onOpenIma
           </div>
         </div>
 
-        {/* Sub-Card: Hạn mức hôm nay (Safe-to-Spend) */}
+        {/* Sub-Card: Ngân sách khả dụng thực tế kỳ này (không chia Safe-to-Spend theo ngày) */}
         {(() => {
           const overallScope = budgetThresholds?.overall;
           const overallVisual = getThresholdVisual(
@@ -2044,28 +2000,25 @@ function HomeTab({ stats, pieData, overBudgetCats, onAdd, onOpenVoice, onOpenIma
             overallScope?.overAmount || 0,
             { onDarkCard: true }
           );
-          const barColor =
-            overallVisual.tier >= 75
-              ? overallVisual.color
-              : safeToSpend?.percentSpent > 80
-              ? T.gold
-              : "#4C8C63";
+          const hasPlan = (budgetOverview?.totalBudget || 0) > 0;
+          const actualAvail = budgetOverview?.actualAvailable || 0;
+          const availPct = overallScope?.limit > 0 ? Math.min(100, overallScope.usagePercent) : 0;
           return (
         <div style={{
           background: "rgba(0, 0, 0, 0.22)",
           borderRadius: 12,
           padding: "10px 12px",
-          border: `1px solid ${overallVisual.tier >= 100 || safeToSpend?.isOverBudget ? "rgba(220, 38, 38, 0.55)" : overallVisual.tier >= 90 ? "rgba(234, 88, 12, 0.5)" : "rgba(255, 255, 255, 0.12)"}`,
+          border: `1px solid ${overallVisual.tier >= 100 ? "rgba(220, 38, 38, 0.55)" : overallVisual.tier >= 90 ? "rgba(234, 88, 12, 0.5)" : "rgba(255, 255, 255, 0.12)"}`,
         }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6, gap: 6 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-              {safeToSpend?.isOverBudget || overallVisual.tier >= 100 ? (
+              {overallVisual.tier >= 100 ? (
                 <ShieldAlert size={15} color="#FCA5A5" style={{ flexShrink: 0 }} />
               ) : (
                 <ShieldCheck size={15} color={overallVisual.tier >= 75 ? overallVisual.color : "#4C8C63"} style={{ flexShrink: 0 }} />
               )}
               <span style={{ fontSize: 11.5, opacity: 0.92, fontWeight: 600 }}>
-                {safeToSpend?.isOverBudget ? "Đã vượt hạn mức ngày:" : "Hạn mức hôm nay (Safe-to-Spend):"}
+                {hasPlan ? "Ngân sách khả dụng kỳ này:" : "Ngân sách kỳ này:"}
               </span>
               {overallVisual.tier >= 75 && (
                 <span style={{
@@ -2083,28 +2036,31 @@ function HomeTab({ stats, pieData, overBudgetCats, onAdd, onOpenVoice, onOpenIma
             </div>
             <span style={{
               fontSize: 14, fontWeight: 700, fontFamily: "'Space Grotesk',sans-serif",
-              color: safeToSpend?.isOverBudget ? "#E08D7A" : "#D9A441"
+              color: overallVisual.tier >= 100 ? "#FCA5A5" : "#D9A441"
             }}>
-              {safeToSpend?.isOverBudget ? `-${fmtVND(safeToSpend.overAmount)}` : fmtVND(safeToSpend?.remainingToday || 0)}
+              {hasPlan ? fmtVND(actualAvail) : "Chưa đặt"}
             </span>
           </div>
 
-          <div style={{ marginBottom: 6 }}>
-            <ProgressBar
-              value={safeToSpend?.todayExpenses || 0}
-              max={safeToSpend?.dailyLimit || 1}
-              color={barColor}
-            />
-          </div>
+          {hasPlan && (
+            <>
+              <div style={{ marginBottom: 6 }}>
+                <ProgressBar
+                  value={overallScope?.spent || 0}
+                  max={overallScope?.limit || 1}
+                  color={overallVisual.tier >= 75 ? overallVisual.color : "#4C8C63"}
+                />
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 10.5, opacity: 0.82 }}>
+                <span>Đã chi: {fmtVND(budgetOverview?.cycleExpenses || 0)}</span>
+                <span>Mức dùng: {Math.round(availPct)}%</span>
+              </div>
+            </>
+          )}
 
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 10.5, opacity: 0.8 }}>
-            <span>Đã chi: {fmtVND(safeToSpend?.todayExpenses || 0)} / {fmtVND(safeToSpend?.dailyLimit || 0)}</span>
-            <span>⏳ Còn {safeToSpend?.daysRemaining} ngày ({safeToSpend?.nextPaydayStr})</span>
-          </div>
-
-          {safeToSpend?.virtualReserved > 0 && (
+          {(budgetOverview?.virtualReserved || 0) > 0 && (
             <div style={{ marginTop: 5, paddingTop: 5, borderTop: "1px dashed rgba(255,255,255,0.14)", fontSize: 10.5, color: "#FDE68A", opacity: 0.92 }}>
-              Đã giữ chỗ {fmtVND(safeToSpend.virtualReserved)} chi cố định
+              Đã giữ chỗ {fmtVND(budgetOverview.virtualReserved)} chi cố định
             </div>
           )}
         </div>
@@ -2142,19 +2098,6 @@ function HomeTab({ stats, pieData, overBudgetCats, onAdd, onOpenVoice, onOpenIma
           <span>Chụp ảnh hóa đơn</span>
         </button>
       </div>
-
-      {/* Cảnh báo vượt hạn mức (nếu có) */}
-      {safeToSpend?.isOverBudget && (
-        <div style={{
-          marginTop: 10, background: "#FFF3F0", border: `1px solid ${T.brick}66`, borderRadius: 12,
-          padding: "10px 12px", display: "flex", gap: 8, alignItems: "center",
-        }}>
-          <AlertTriangle size={16} color={T.brick} style={{ flexShrink: 0 }} />
-          <div style={{ fontSize: 11.5, color: "#7B2317", lineHeight: 1.4 }}>
-            Hôm nay bạn chi vượt hạn mức <strong>{fmtVND(safeToSpend.overAmount)}</strong>. Hãy tiết chế trong <strong>{safeToSpend.daysRemaining} ngày tới</strong> nhé!
-          </div>
-        </div>
-      )}
 
       {overBudgetCats.length > 0 && (
         <div style={{
@@ -2393,8 +2336,8 @@ function TransactionsTab({
   );
 
   const selectedWeekReport = useMemo(
-    () => computeWeeklyReport(transactions, selectedWeekId, catMeta, safeToSpend),
-    [transactions, selectedWeekId, safeToSpend]
+    () => computeWeeklyReport(transactions, selectedWeekId, catMeta, budgetOverview),
+    [transactions, selectedWeekId, budgetOverview]
   );
 
   // Lọc theo bộ lọc danh mục và tìm kiếm trong tuần đang chọn
@@ -3188,7 +3131,7 @@ function BudgetTab({
   byCat,
   userSettings,
   onUpdateSettings,
-  safeToSpend,
+  budgetOverview,
   budgetThresholds,
   token,
   userId,
@@ -3254,6 +3197,10 @@ function BudgetTab({
       {/* Khởi tạo ngân sách cá nhân linh hoạt (hợp nhất Nhóm cha -> Danh mục con) */}
       <FlexibleBudgetPlanner
         budgetPlan={budgetPlan}
+        budgetOverview={budgetOverview}
+        budgetThresholds={budgetThresholds}
+        userSettings={userSettings}
+        onUpdateSettings={onUpdateSettings}
         onSavePlan={onSaveBudgetPlan}
         transactions={transactions}
         virtualDeductions={virtualDeductions}
@@ -3276,88 +3223,13 @@ function BudgetTab({
         transactions={transactions}
         virtualDeductions={virtualDeductions}
         setVirtualDeductions={setVirtualDeductions}
-        safeToSpend={safeToSpend}
+        budgetOverview={budgetOverview}
         recurringAiState={recurringAiState}
         onVirtualTxCreated={onVirtualTxCreated}
         priorityGoal={priorityGoal}
         onPushSurplusToGoal={onDepositSavings}
         onToast={onToast}
       />
-
-      {/* Thẻ Chu kỳ & Mức dùng ngân sách (Safe-to-Spend thu gọn) */}
-      <div style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 14, padding: "12px 14px", marginTop: 12, marginBottom: 18 }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <ShieldCheck size={16} color={T.teal} />
-            <span style={{ fontSize: 13.5, fontWeight: 700, fontFamily: "'Space Grotesk',sans-serif", color: T.tealDark }}>
-              Hạn mức Safe-to-Spend hàng ngày
-            </span>
-          </div>
-          <span style={{
-            fontSize: 11,
-            fontWeight: 600,
-            color: T.goldDark,
-            background: "rgba(217, 164, 65, 0.14)",
-            padding: "2px 8px",
-            borderRadius: 8,
-            whiteSpace: "nowrap",
-          }}>
-            ⏳ Còn {safeToSpend?.daysRemaining} ngày ({safeToSpend?.nextPaydayStr})
-          </span>
-        </div>
-
-        {/* Thanh tiến trình đa ngưỡng cho Ngân sách khả dụng tổng kỳ (75% / 90% / 100%) */}
-        {budgetThresholds?.overall && (() => {
-          const ov = budgetThresholds.overall;
-          const vis = ov.visual;
-          return (
-            <div style={{ background: T.paper, borderRadius: 10, padding: "9px 11px", marginBottom: 10 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 5, gap: 6 }}>
-                <span style={{ fontSize: 11.5, fontWeight: 600, color: T.ink }}>
-                  Mức dùng ngân sách kỳ này
-                </span>
-                <span style={{
-                  fontSize: 10.5,
-                  fontWeight: 700,
-                  padding: "2px 7px",
-                  borderRadius: 8,
-                  background: vis.badgeBg,
-                  color: vis.badgeText,
-                }}>
-                  {vis.label}
-                </span>
-              </div>
-              <ProgressBar value={ov.spent} max={ov.limit || 1} color={vis.color} />
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: T.inkSoft, marginTop: 4 }}>
-                <span>Đã chi: {fmtVND(ov.spent)}</span>
-                <span>Còn khả dụng: {fmtVND(ov.remaining)}</span>
-              </div>
-            </div>
-          );
-        })()}
-
-        {/* Thẻ giải pháp phục hồi khi chạm 100% ngân sách */}
-        {(budgetThresholds?.overall?.usagePercent >= 100 || (budgetThresholds?.categories || []).some((c) => c.usagePercent >= 100)) && (
-          <div style={{
-            background: "#FEF2F2",
-            border: "1px solid rgba(220, 38, 38, 0.35)",
-            borderRadius: 11,
-            padding: "10px 12px",
-            marginBottom: 10,
-          }}>
-            <div style={{ fontSize: 12, fontWeight: 700, color: "#991B1B", display: "flex", alignItems: "center", gap: 5, marginBottom: 4 }}>
-              <AlertTriangle size={14} color="#DC2626" />
-              <span>Giải pháp phục hồi ngân sách</span>
-            </div>
-            <div style={{ fontSize: 11.5, color: "#7F1D1D", lineHeight: 1.45 }}>
-              • Đóng băng toàn bộ chi <strong>Mong muốn</strong> (trà sữa, mua sắm, giải trí) đến hết kỳ ({safeToSpend?.nextPaydayStr}).<br />
-              • Hoặc mở nhóm chi tiêu trong thẻ <strong>Ngân sách kỳ này</strong> phía trên để điều chỉnh lại trần danh mục.
-            </div>
-          </div>
-        )}
-
-        <SafeToSpendForm userSettings={userSettings} onUpdateSettings={onUpdateSettings} />
-      </div>
     </div>
   );
 }
@@ -4199,7 +4071,7 @@ function ChatTab({ messages, chatInput, setChatInput, chatLoading, sendChat, onS
 }
 
 // ---------------- Add transaction modal (4 tabs: manual / text / voice / image) ----------------
-function AddTxModal({ form, setForm, onClose, onSubmit, token, onSaveMultiple, safeToSpend, budgetThresholds, initialTab = "manual" }) {
+function AddTxModal({ form, setForm, onClose, onSubmit, token, onSaveMultiple, budgetThresholds, initialTab = "manual" }) {
   const [inputTab, setInputTab] = useState(initialTab); // "manual" | "text" | "voice" | "image"
   const [showCatList, setShowCatList] = useState(false);
   const [catError, setCatError] = useState(false);
@@ -4239,12 +4111,6 @@ function AddTxModal({ form, setForm, onClose, onSubmit, token, onSaveMultiple, s
       setCatError(true);
       setShowCatList(true);
       return;
-    }
-    if (form.type === "expense" && safeToSpend && amt > safeToSpend.remainingToday) {
-      const confirmSave = window.confirm(
-        `Cảnh báo Safe-to-Spend: Khoản chi này (${fmtVND(amt)}) sẽ làm bạn vượt hạn mức cho phép hôm nay (còn lại: ${safeToSpend.remainingToday > 0 ? fmtVND(safeToSpend.remainingToday) : "0 đ"}). Bạn còn ${safeToSpend.daysRemaining} ngày nữa mới đến kỳ nhận tiền (${safeToSpend.nextPaydayStr}). Bạn có chắc chắn muốn ghi nhận không?`
-      );
-      if (!confirmSave) return;
     }
     onSubmit();
   }
@@ -4821,19 +4687,6 @@ function AddTxModal({ form, setForm, onClose, onSubmit, token, onSaveMultiple, s
                 )}
               </div>
 
-              {form.type === "expense" && safeToSpend && parseThousands(form.amount) > 0 && parseThousands(form.amount) > safeToSpend.remainingToday && (
-                <div style={{
-                  background: "#FFF3F0", border: `1px solid ${T.brick}66`, borderRadius: 10,
-                  padding: "10px 12px", marginBottom: 10, display: "flex", gap: 8, alignItems: "flex-start"
-                }}>
-                  <AlertTriangle size={16} color={T.brick} style={{ marginTop: 2, flexShrink: 0 }} />
-                  <div style={{ fontSize: 11.5, color: "#7B2317", lineHeight: 1.4 }}>
-                    <strong>Cảnh báo vượt hạn mức Safe-to-Spend!</strong><br />
-                    Khoản chi này (<strong>{fmtVND(parseThousands(form.amount))}</strong>) sẽ làm bạn vượt hạn mức cho phép hôm nay (còn lại: <strong>{safeToSpend.remainingToday > 0 ? fmtVND(safeToSpend.remainingToday) : "0 đ"}</strong>). Còn <strong>{safeToSpend.daysRemaining} ngày</strong> nữa mới đến kỳ nhận tiền ({safeToSpend.nextPaydayStr}).
-                  </div>
-                </div>
-              )}
-
               {/* Bố cục Thiết yếu (Needs) & Mong muốn (Wants) - Đã xóa dòng tiêu đề PHÂN LOẠI TƯ DUY TÀI CHÍNH */}
               {form.type === "expense" && (
                 <div style={{ marginBottom: 12 }}>
@@ -5386,7 +5239,6 @@ function AddTxModal({ form, setForm, onClose, onSubmit, token, onSaveMultiple, s
               saving={saving}
               onBack={() => setAiResult(null)}
               onSave={saveConfirmed}
-              safeToSpend={safeToSpend}
             />
           )}
 
@@ -5398,7 +5250,7 @@ function AddTxModal({ form, setForm, onClose, onSubmit, token, onSaveMultiple, s
 }
 
 // ── AI Confirm Panel component ────────────────────────────────────────────────
-function AiConfirmPanel({ aiResult, editableTxs, setEditableTxs, splitPeople, setSplitPeople, saving, onBack, onSave, safeToSpend }) {
+function AiConfirmPanel({ aiResult, editableTxs, setEditableTxs, splitPeople, setSplitPeople, saving, onBack, onSave }) {
   const { groupExpense, rawSummary, confidence } = aiResult;
   const showSplit = groupExpense?.detected;
 
@@ -5412,19 +5264,7 @@ function AiConfirmPanel({ aiResult, editableTxs, setEditableTxs, splitPeople, se
   const confidenceColor = confidence === "high" ? T.teal : confidence === "medium" ? T.gold : T.brick;
   const confidenceLabel = confidence === "high" ? "Độ chính xác cao" : confidence === "medium" ? "Độ chính xác trung bình" : "Độ chính xác thấp — vui lòng kiểm tra";
 
-  // Tính tổng chi phí dự kiến lưu
-  const pendingExpenseTotal = editableTxs
-    .filter((t) => t.type === "expense")
-    .reduce((s, t) => s + (showSplit ? Math.round(t.amount / splitPeople) : t.amount), 0);
-  const willExceedSafe = safeToSpend && pendingExpenseTotal > 0 && pendingExpenseTotal > safeToSpend.remainingToday;
-
   function handleSaveClick(splitMode) {
-    if (willExceedSafe) {
-      const confirmed = window.confirm(
-        `Cảnh báo Safe-to-Spend: Tổng khoản chi (${fmtVND(pendingExpenseTotal)}) vượt quá hạn mức cho phép hôm nay (còn lại: ${safeToSpend.remainingToday > 0 ? fmtVND(safeToSpend.remainingToday) : "0 đ"}). Bạn còn ${safeToSpend.daysRemaining} ngày nữa đến kỳ nhận tiền (${safeToSpend.nextPaydayStr}). Bạn có chắc muốn lưu không?`
-      );
-      if (!confirmed) return;
-    }
     onSave(splitMode);
   }
 
@@ -5517,20 +5357,6 @@ function AiConfirmPanel({ aiResult, editableTxs, setEditableTxs, splitPeople, se
         </div>
       )}
 
-      {/* Cảnh báo vượt hạn mức Safe-to-Spend */}
-      {willExceedSafe && (
-        <div style={{
-          background: "#FFF3F0", border: `1px solid ${T.brick}66`, borderRadius: 10,
-          padding: "10px 12px", marginBottom: 12, display: "flex", gap: 8, alignItems: "flex-start"
-        }}>
-          <AlertTriangle size={16} color={T.brick} style={{ marginTop: 2, flexShrink: 0 }} />
-          <div style={{ fontSize: 11.5, color: "#7B2317", lineHeight: 1.45 }}>
-            <strong>Cảnh báo vượt hạn mức Safe-to-Spend!</strong><br />
-            Tổng chi tiêu sắp lưu (<strong>{fmtVND(pendingExpenseTotal)}</strong>) sẽ làm bạn vượt hạn mức cho phép hôm nay (còn lại: <strong>{safeToSpend.remainingToday > 0 ? fmtVND(safeToSpend.remainingToday) : "0 đ"}</strong>). Còn <strong>{safeToSpend.daysRemaining} ngày</strong> nữa mới đến kỳ nhận tiền ({safeToSpend.nextPaydayStr}).
-          </div>
-        </div>
-      )}
-
       {/* Action buttons */}
       <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
         <button
@@ -5573,52 +5399,8 @@ function AiConfirmPanel({ aiResult, editableTxs, setEditableTxs, splitPeople, se
   );
 }
 
-// ── Safe-to-Spend Form component (used in Budget tab, compact single-row) ─────
-function SafeToSpendForm({ userSettings, onUpdateSettings }) {
-  const [payday, setPayday] = useState(userSettings?.payday_day || 1);
-  const [saved, setSaved] = useState(false);
-
-  useEffect(() => {
-    setPayday(userSettings?.payday_day || 1);
-  }, [userSettings]);
-
-  function handleSave() {
-    onUpdateSettings({ payday_day: payday, emergency_reserve: 0 });
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2500);
-  }
-
-  return (
-    <div style={{ borderTop: `1px dashed ${T.border}`, paddingTop: 9, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-      <span style={{ fontSize: 11.5, fontWeight: 600, color: T.ink }}>Ngày nhận tiền định kỳ:</span>
-      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        <span style={{ fontSize: 11.5, color: T.inkSoft }}>Ngày</span>
-        <input
-          type="number"
-          min={1}
-          max={31}
-          value={payday}
-          onChange={(e) => setPayday(Math.min(31, Math.max(1, parseInt(e.target.value) || 1)))}
-          style={{ width: 46, padding: "4px 5px", borderRadius: 6, border: `1px solid ${T.border}`, fontSize: 12, textAlign: "center", background: T.paper }}
-        />
-        <span style={{ fontSize: 11.5, color: T.inkSoft }}>hàng tháng</span>
-        <button
-          onClick={handleSave}
-          style={{
-            background: saved ? "#388E3C" : T.teal, border: "none", borderRadius: 7,
-            padding: "5px 10px", color: "#fff", fontSize: 11.5, fontWeight: 600, cursor: "pointer",
-            display: "inline-flex", alignItems: "center", gap: 4, transition: "background .2s", whiteSpace: "nowrap"
-          }}
-        >
-          <CheckCircle2 size={13} /> {saved ? "Đã lưu" : "Lưu"}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-// ── Cài đặt (Safe-to-Spend & Nhắc nhở ghi chép thông minh) ────────────────────
-function SafeToSpendSettingsModal({ userSettings, reminderSettings, taperingStatus = null, budgetAlertEnabled = true, onToggleBudgetAlert, onClose, onSave }) {
+// ── Cài đặt (Chu kỳ ngân sách & Nhắc nhở ghi chép thông minh) ──────────────────
+function SettingsModal({ userSettings, reminderSettings, taperingStatus = null, budgetAlertEnabled = true, onToggleBudgetAlert, onClose, onSave }) {
   const [payday, setPayday] = useState(userSettings?.payday_day || 1);
 
   const [remEnabled, setRemEnabled] = useState(Boolean(reminderSettings?.enabled));
@@ -5665,7 +5447,7 @@ function SafeToSpendSettingsModal({ userSettings, reminderSettings, taperingStat
         </div>
 
         <div style={{ fontSize: 12, color: T.inkSoft, marginBottom: 14, lineHeight: 1.4 }}>
-          Cấu hình ngày nhận trợ cấp/lương để Tuấn tính toán hạn mức tiêu tối đa mỗi ngày cho bạn.
+          Cấu hình ngày bắt đầu chu kỳ ngân sách (mặc định ngày 01) và nhắc nhở ghi chép.
         </div>
 
         <div style={{ marginBottom: 14 }}>
