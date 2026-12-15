@@ -13,6 +13,7 @@ const knowledgeRoutes = require("./routes/knowledge");
 const personalizationRoutes = require("./routes/personalization");
 const remindersRoutes = require("./routes/reminders");
 const weeklyReportRoutes = require("./routes/weeklyReports");
+const weeklyMilestonesRoutes = require("./routes/weeklyMilestones");
 const virtualDeductionsRoutes = require("./routes/virtualDeductions");
 const budgetPlanRoutes = require("./routes/budgetPlan");
 
@@ -107,6 +108,7 @@ app.use("/api/knowledge", knowledgeRoutes);
 app.use("/api/personalization", personalizationRoutes);
 app.use("/api/reminders", remindersRoutes);
 app.use("/api/weekly-reports", weeklyReportRoutes);
+app.use("/api/weekly-milestones", weeklyMilestonesRoutes);
 app.use("/api/virtual-deductions", virtualDeductionsRoutes);
 app.use("/api/budget-plan", budgetPlanRoutes);
 

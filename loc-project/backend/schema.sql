@@ -100,3 +100,32 @@ CREATE TABLE IF NOT EXISTS knowledge_base (
   updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_active (is_active)
 ) ENGINE=InnoDB;
+
+-- Huy hiệu cột mốc tuần (Mục 3.2: Khen thưởng dương)
+CREATE TABLE IF NOT EXISTS weekly_milestones (
+  id              INT AUTO_INCREMENT PRIMARY KEY,
+  user_id         INT NOT NULL,
+  week_id         VARCHAR(20) NOT NULL,
+  milestone_key   VARCHAR(50) NOT NULL,
+  unlocked        TINYINT(1) DEFAULT 0,
+  unlocked_at     DATETIME NULL DEFAULT NULL,
+  notified        TINYINT(1) DEFAULT 0,
+  progress_value  DECIMAL(14,2) DEFAULT 0,
+  progress_target DECIMAL(14,2) DEFAULT 0,
+  is_simulated    TINYINT(1) DEFAULT 0,
+  created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  UNIQUE KEY uniq_user_week_milestone (user_id, week_id, milestone_key),
+  INDEX idx_user_week (user_id, week_id)
+) ENGINE=InnoDB;
+
+-- Các ngày xác nhận không phát sinh chi tiêu
+CREATE TABLE IF NOT EXISTS no_spend_days (
+  id         INT AUTO_INCREMENT PRIMARY KEY,
+  user_id    INT NOT NULL,
+  day_date   DATE NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  UNIQUE KEY uniq_user_no_spend_day (user_id, day_date)
+) ENGINE=InnoDB;

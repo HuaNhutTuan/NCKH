@@ -15,7 +15,7 @@ import {
   SwitchCamera, RotateCcw, Upload, Brain, Bell, Landmark,
 } from "lucide-react";
 import { useAuth } from "./AuthContext";
-import { transactionsApi, budgetsApi, chatApi, multimodalApi, settingsApi, knowledgeApi, personalizationApi, remindersApi, weeklyReportsApi, virtualDeductionsApi, budgetPlanApi } from "./api";
+import { transactionsApi, budgetsApi, chatApi, multimodalApi, settingsApi, knowledgeApi, personalizationApi, remindersApi, weeklyReportsApi, weeklyMilestonesApi, virtualDeductionsApi, budgetPlanApi } from "./api";
 import Toast from "./components/ui/Toast";
 import ConfirmModal from "./components/ui/ConfirmModal";
 import OnboardingModal from "./components/onboarding/OnboardingModal";
@@ -25,11 +25,13 @@ import ProfileModal from "./components/ui/ProfileModal";
 import LearnTab from "./components/learn/LearnTab";
 import WeeklyReportContent from "./components/weekly/WeeklyReportContent";
 import WeeklyFocusModal from "./components/weekly/WeeklyFocusModal";
+import MilestoneToast from "./components/weekly/MilestoneToast";
 import TesterSandbox from "./components/weekly/TesterSandbox";
 import VirtualDeductionsSection from "./components/budget/VirtualDeductionsSection";
 import FlexibleBudgetPlanner from "./components/budget/FlexibleBudgetPlanner";
 import SavingsJarCard from "./components/budget/SavingsJarCard";
 import SavingsGoalsSection from "./components/budget/SavingsGoalsSection";
+import WeeklyMilestonesCard from "./components/budget/WeeklyMilestonesCard";
 import { getSavingsPercent, getDefaultAllocations } from "./utils/budgetMethods";
 import {
   isMondayInVN,
@@ -37,12 +39,29 @@ import {
   getMondayOfWeek,
   getTodayVN,
   addDaysYMD,
+  normalizeTxDate,
   getLocalAck,
   setLocalAck,
   computeWeeklyReport,
   computeLoggingStreak,
   getAvailableWeeks,
 } from "./utils/weeklyReport";
+import {
+  MILESTONE_BY_ID,
+  loadLocalMilestones,
+  saveLocalMilestones,
+  loadLocalNoSpendDays,
+  saveLocalNoSpendDays,
+  loadLocalSavingActionDates,
+  saveLocalSavingActionDates,
+  loadResetEpoch,
+  saveResetEpoch,
+  clearAllLocalMilestoneData,
+  buildMilestoneDataSignature,
+  evaluateAllWeeklyMilestones,
+  buildSimulatedFullWeekRecord,
+  computeMilestoneCabinetStats,
+} from "./utils/weeklyMilestones";
 import {
   computeBudgetThresholds,
   evaluateAndDeduplicateAlerts,
@@ -266,6 +285,12 @@ export default function LocApp() {
   const [savingsPromptTx, setSavingsPromptTx] = useState(null);
   const [budgetAlertEnabled, setBudgetAlertEnabledState] = useState(() => isBudgetAlertEnabled(user?.id));
   const [weeklyFocusOpen, setWeeklyFocusOpen] = useState(false);
+  const [weeklyMilestones, setWeeklyMilestones] = useState(() => loadLocalMilestones(user?.id));
+  const weeklyMilestonesRef = useRef(weeklyMilestones);
+  const [noSpendDays, setNoSpendDays] = useState(() => loadLocalNoSpendDays(user?.id));
+  const [savingActionDates, setSavingActionDates] = useState(() => loadLocalSavingActionDates(user?.id));
+  const [milestonesResetEpoch, setMilestonesResetEpoch] = useState(() => loadResetEpoch(user?.id));
+  const [milestoneToastQueue, setMilestoneToastQueue] = useState([]);
   const [showSandbox, setShowSandbox] = useState(false);
   const homeTapRef = useRef({ count: 0, timer: null });
   const [toast, setToast] = useState(null);
@@ -281,11 +306,12 @@ export default function LocApp() {
       settingsApi.get(token),
       remindersApi.status(token).catch(() => null),
       weeklyReportsApi.list(token).catch(() => ({ reports: [] })),
+      weeklyMilestonesApi.list(token).catch(() => null),
       virtualDeductionsApi.list(token).catch(() => ({ deductions: [], ai_state: null })),
       budgetPlanApi.get(token).catch(() => null),
       personalizationApi.getAiProfile(token).catch(() => null),
     ])
-      .then(([txData, budgetData, settingsData, reminderData, weeklyData, virtualData, planData, aiProfileData]) => {
+      .then(([txData, budgetData, settingsData, reminderData, weeklyData, milestoneData, virtualData, planData, aiProfileData]) => {
         if (cancelled) return;
         const loadedTxs = txData.transactions.map((t) => {
           let cleanDate = t.date;
@@ -321,6 +347,39 @@ export default function LocApp() {
             map[r.week_id] = { acknowledged: Boolean(r.acknowledged), insights: r.insights || null };
           });
           setWeeklyReportRecords(map);
+        }
+        if (milestoneData) {
+          const dbMilestones = milestoneData.weekly_milestones || {};
+          const localMilestones = loadLocalMilestones(user?.id);
+          const mergedMilestones = { ...localMilestones };
+          Object.entries(dbMilestones).forEach(([wid, dbRec]) => {
+            const localRec = mergedMilestones[wid];
+            if (!localRec) {
+              mergedMilestones[wid] = dbRec;
+            } else {
+              const mergedMs = { ...(localRec.milestones || {}) };
+              Object.entries(dbRec.milestones || {}).forEach(([k, dbM]) => {
+                const locM = mergedMs[k];
+                mergedMs[k] = {
+                  ...dbM,
+                  unlocked: Boolean(dbM.unlocked || locM?.unlocked),
+                  notified: Boolean(dbM.notified || locM?.notified),
+                  is_simulated: Boolean(dbM.is_simulated || locM?.is_simulated),
+                  unlocked_at: dbM.unlocked_at || locM?.unlocked_at || null,
+                };
+              });
+              mergedMilestones[wid] = { ...localRec, ...dbRec, milestones: mergedMs };
+            }
+          });
+          weeklyMilestonesRef.current = mergedMilestones;
+          setWeeklyMilestones(mergedMilestones);
+          saveLocalMilestones(user?.id, mergedMilestones);
+
+          if (Array.isArray(milestoneData.no_spend_days)) {
+            const mergedNoSpend = [...new Set([...loadLocalNoSpendDays(user?.id), ...milestoneData.no_spend_days])];
+            setNoSpendDays(mergedNoSpend);
+            saveLocalNoSpendDays(user?.id, mergedNoSpend);
+          }
         }
         if (virtualData?.deductions) {
           setVirtualDeductions(virtualData.deductions);
@@ -539,16 +598,172 @@ export default function LocApp() {
   // ---------- Báo cáo tóm tắt tuần (Pop-up Sáng Thứ Hai) ----------
   const currentWeekId = useMemo(() => getMondayOfWeek(getTodayVN()), []);
   const currentWeekReport = useMemo(
-    () => computeWeeklyReport(transactions, currentWeekId, catMeta, budgetOverview),
-    [transactions, currentWeekId, budgetOverview]
+    () => computeWeeklyReport(transactions, currentWeekId, catMeta, budgetOverview, noSpendDays),
+    [transactions, currentWeekId, budgetOverview, noSpendDays]
   );
   const loggingStreak = useMemo(() => computeLoggingStreak(transactions), [transactions]);
 
   const lastCompletedWeekId = useMemo(() => getLastCompletedWeekId(), []);
   const lastCompletedWeekReport = useMemo(
-    () => computeWeeklyReport(transactions, lastCompletedWeekId, catMeta, budgetOverview),
-    [transactions, lastCompletedWeekId, budgetOverview]
+    () => computeWeeklyReport(transactions, lastCompletedWeekId, catMeta, budgetOverview, noSpendDays),
+    [transactions, lastCompletedWeekId, budgetOverview, noSpendDays]
   );
+
+  // ---------- Weekly Milestones Engine (Mục 3.2: Bộ 5 huy hiệu cột mốc tuần) ----------
+  const todayLoggedOrConfirmed = useMemo(() => {
+    const todayVN = getTodayVN();
+    if (noSpendDays.includes(todayVN)) return true;
+    return transactions.some(
+      (t) => normalizeTxDate(t.logged_date || t.transaction_date || t.date) === todayVN
+    );
+  }, [transactions, noSpendDays]);
+
+  const milestoneSummary = useMemo(() => {
+    const stats = computeMilestoneCabinetStats(weeklyMilestones, currentWeekId, lastCompletedWeekId);
+    return {
+      currentWeekUnlocked: stats.currentWeekUnlockedCount,
+      totalEarned: stats.totalEarnedCount,
+      weeklyWinStreak: stats.weeklyWinStreak,
+    };
+  }, [weeklyMilestones, currentWeekId, lastCompletedWeekId]);
+
+  useEffect(() => {
+    if (dataLoading) return;
+    const { nextMap, newlyUnlockedForToast, changedItems } = evaluateAllWeeklyMilestones({
+      transactions,
+      noSpendDays,
+      savingsJar,
+      savingActionDates,
+      budgetOverview,
+      budgets,
+      existingMap: weeklyMilestonesRef.current,
+      resetEpoch: milestonesResetEpoch,
+    });
+
+    if (changedItems.length > 0 || Object.keys(nextMap).length !== Object.keys(weeklyMilestonesRef.current || {}).length) {
+      weeklyMilestonesRef.current = nextMap;
+      setWeeklyMilestones(nextMap);
+      saveLocalMilestones(user?.id, nextMap);
+      if (token && changedItems.length > 0) {
+        weeklyMilestonesApi.sync(token, changedItems).catch(() => {});
+      }
+    }
+
+    if (newlyUnlockedForToast.length > 0) {
+      setMilestoneToastQueue((prev) => [
+        ...prev,
+        ...newlyUnlockedForToast.map((item) => ({
+          id: `${item.weekId}_${item.milestone.id}_${Date.now()}`,
+          title: item.milestone.toastTitle,
+          message: item.milestone.toastMessage,
+          iconName: item.milestone.iconName,
+          duration: 4000,
+        })),
+      ]);
+    }
+  }, [
+    dataLoading,
+    transactions,
+    noSpendDays,
+    savingsJar,
+    savingActionDates,
+    budgetOverview,
+    budgets,
+    milestonesResetEpoch,
+    token,
+    user?.id,
+  ]);
+
+  function recordSavingActionForMilestones() {
+    const todayVN = getTodayVN();
+    setSavingActionDates((prev) => {
+      if (prev.includes(todayVN)) return prev;
+      const next = [...prev, todayVN];
+      saveLocalSavingActionDates(user?.id, next);
+      return next;
+    });
+  }
+
+  async function handleConfirmNoSpendToday() {
+    const todayVN = getTodayVN();
+    if (!noSpendDays.includes(todayVN)) {
+      const next = [...noSpendDays, todayVN];
+      setNoSpendDays(next);
+      saveLocalNoSpendDays(user?.id, next);
+      if (token) {
+        weeklyMilestonesApi.confirmNoSpend(token, todayVN).catch(() => {});
+      }
+    }
+    setToast({
+      message: "Đã xác nhận hôm nay không phát sinh chi tiêu — giữ vững kỷ luật ghi chép!",
+      type: "success",
+    });
+  }
+
+  async function handleSimulateFullWeekMilestones() {
+    const targetWeekId = lastCompletedWeekId;
+    const simRecord = buildSimulatedFullWeekRecord(targetWeekId);
+    const nextMap = {
+      ...(weeklyMilestonesRef.current || {}),
+      [targetWeekId]: simRecord,
+    };
+    weeklyMilestonesRef.current = nextMap;
+    setWeeklyMilestones(nextMap);
+    saveLocalMilestones(user?.id, nextMap);
+
+    if (token) {
+      const syncItems = Object.values(simRecord.milestones).map((m) => ({
+        week_id: targetWeekId,
+        milestone_key: m.id,
+        unlocked: true,
+        unlocked_at: m.unlocked_at,
+        notified: true,
+        progress_value: m.progress_value,
+        progress_target: m.progress_target,
+        is_simulated: true,
+      }));
+      await weeklyMilestonesApi.sync(token, syncItems).catch(() => {});
+    }
+
+    setWeeklyFocusOpen(true);
+  }
+
+  function handleTestSevenDayToast() {
+    const def = MILESTONE_BY_ID.logging_discipline;
+    setMilestoneToastQueue((prev) => [
+      ...prev,
+      {
+        id: `test_7day_${Date.now()}`,
+        title: def.toastTitle,
+        message: def.toastMessage,
+        iconName: def.iconName,
+        duration: 4000,
+      },
+    ]);
+  }
+
+  async function handleResetMilestones() {
+    const epoch = {
+      ts: Date.now(),
+      date: getTodayVN(),
+      sig: buildMilestoneDataSignature({
+        transactions,
+        noSpendDays,
+        savingsJar,
+        savingActionDates: [],
+      }),
+    };
+    saveResetEpoch(user?.id, epoch);
+    setMilestonesResetEpoch(epoch);
+    weeklyMilestonesRef.current = {};
+    setWeeklyMilestones({});
+    clearAllLocalMilestoneData(user?.id);
+    setSavingActionDates([]);
+    saveLocalSavingActionDates(user?.id, []);
+    if (token) {
+      await weeklyMilestonesApi.reset(token).catch(() => {});
+    }
+  }
 
   function persistAiUserProfile(nextProfile) {
     const saved = saveAiUserProfile(user?.id, nextProfile);
@@ -891,6 +1106,7 @@ export default function LocApp() {
       if (Array.isArray(res?.savings_goals)) {
         setSavingsGoals(res.savings_goals);
       }
+      recordSavingActionForMilestones();
       const allocMsg = res?.allocated_goal
         ? ` (đã chia ${fmtVND(res.allocated_goal.amount)} vào Quỹ "${res.allocated_goal.name}")`
         : "";
@@ -935,6 +1151,7 @@ export default function LocApp() {
       const res = await budgetPlanApi.allocateGoal(token, goalId, amount);
       if (res?.savings_jar) setSavingsJar(res.savings_jar);
       if (Array.isArray(res?.savings_goals)) setSavingsGoals(res.savings_goals);
+      recordSavingActionForMilestones();
       setToast({ message: `Đã nạp ${fmtVND(amount)} vào Quỹ mục tiêu!`, type: "success" });
     } catch (err) {
       setToast({ message: err.message, type: "error" });
@@ -1577,6 +1794,11 @@ export default function LocApp() {
                   onDisburseGoal={handleDisburseGoal}
                   onDeleteGoal={handleDeleteGoal}
                   onToast={setToast}
+                  weeklyMilestones={weeklyMilestones}
+                  currentWeekId={currentWeekId}
+                  lastCompletedWeekId={lastCompletedWeekId}
+                  todayLoggedOrConfirmed={todayLoggedOrConfirmed}
+                  onConfirmNoSpendToday={handleConfirmNoSpendToday}
                 />
               </div>
             )}
@@ -1625,7 +1847,14 @@ export default function LocApp() {
             return (
               <button
                 key={id}
-                onClick={() => { setPreviousTab(id); setTab(id); }}
+                onClick={() => {
+                  if (id === "home" && tab === "home") {
+                    handleHomeSecretTap();
+                  } else {
+                    setPreviousTab(id);
+                    setTab(id);
+                  }
+                }}
                 style={{
                   flex: 1, background: "none", border: "none", cursor: "pointer",
                   display: "flex", flexDirection: "column", alignItems: "center", gap: 2,
@@ -1693,6 +1922,8 @@ export default function LocApp() {
             onSaveMultiple={addMultipleTransactions}
             budgetThresholds={budgetThresholds}
             initialTab={initialAddTab}
+            todayLoggedOrConfirmed={todayLoggedOrConfirmed}
+            onConfirmNoSpendToday={handleConfirmNoSpendToday}
           />
         )}
 
@@ -1747,6 +1978,15 @@ export default function LocApp() {
               setUserSettings({ payday_day: 1 });
               setSavingsJar({ balance: 0, allocated_total: 0, free_reserve: 0, history: [] });
             setSavingsGoals([]);
+              weeklyMilestonesRef.current = {};
+              setWeeklyMilestones({});
+              clearAllLocalMilestoneData(user?.id);
+              setNoSpendDays([]);
+              saveLocalNoSpendDays(user?.id, []);
+              setSavingActionDates([]);
+              saveLocalSavingActionDates(user?.id, []);
+              saveResetEpoch(user?.id, null);
+              setMilestonesResetEpoch(null);
               setToast({
                 message: "Đã xóa toàn bộ dữ liệu giao dịch và ngân sách thành công.",
                 type: "info",
@@ -1809,6 +2049,12 @@ export default function LocApp() {
           }}
         />
 
+        {/* Toast chúc mừng tức thì khi chạm cột mốc tuần (Điểm chạm 3) */}
+        <MilestoneToast
+          toast={milestoneToastQueue[0] || null}
+          onClose={() => setMilestoneToastQueue((prev) => prev.slice(1))}
+        />
+
         {/* Toast notification với Undo */}
         <Toast toast={toast} onClose={() => setToast(null)} />
 
@@ -1819,6 +2065,8 @@ export default function LocApp() {
           token={token}
           userId={user?.id}
           cachedDbInsights={weeklyReportRecords?.[lastCompletedWeekId]?.insights}
+          milestoneRecord={weeklyMilestones?.[lastCompletedWeekId] || null}
+          currentWeekMetrics={weeklyMilestones?.[currentWeekId]?.metrics || null}
           onAcknowledge={handleAcknowledgeWeeklyReport}
         />
 
@@ -1833,6 +2081,10 @@ export default function LocApp() {
           onPreviewMondayModal={() => setWeeklyFocusOpen(true)}
           loggingStreak={loggingStreak}
           currentWeekRecordedDays={currentWeekReport?.recordedDays || 0}
+          onSimulateFullWeekMilestones={handleSimulateFullWeekMilestones}
+          onTestSevenDayToast={handleTestSevenDayToast}
+          onResetMilestones={handleResetMilestones}
+          milestoneSummary={milestoneSummary}
         />
 
         {/* ── Bong bóng chat Trợ lý Tuấn nổi ở góc dưới màn hình (ẩn khi đang ở tab Chat) ── */}
@@ -3315,6 +3567,11 @@ function BudgetTab({
   onDisburseGoal,
   onDeleteGoal,
   onToast,
+  weeklyMilestones = {},
+  currentWeekId,
+  lastCompletedWeekId,
+  todayLoggedOrConfirmed = false,
+  onConfirmNoSpendToday,
 }) {
   const [editing, setEditing] = useState(null);
   const [draft, setDraft] = useState("");
@@ -3344,6 +3601,15 @@ function BudgetTab({
           onToast={onToast}
         />
       </div>
+
+      {/* Điểm chạm 2 — Tủ Huy hiệu & Cột mốc tuần (cạnh Hũ tiết kiệm) */}
+      <WeeklyMilestonesCard
+        weeklyMilestones={weeklyMilestones}
+        currentWeekId={currentWeekId}
+        lastCompletedWeekId={lastCompletedWeekId}
+        todayLoggedOrConfirmed={todayLoggedOrConfirmed}
+        onConfirmNoSpendToday={onConfirmNoSpendToday}
+      />
 
       {/* Quỹ mục tiêu (Ngắn hạn & Trung hạn) — ngăn con trong Hũ tiết kiệm */}
       <SavingsGoalsSection
@@ -4234,7 +4500,18 @@ function ChatTab({ messages, chatInput, setChatInput, chatLoading, sendChat, onS
 }
 
 // ---------------- Add transaction modal (4 tabs: manual / text / voice / image) ----------------
-function AddTxModal({ form, setForm, onClose, onSubmit, token, onSaveMultiple, budgetThresholds, initialTab = "manual" }) {
+function AddTxModal({
+  form,
+  setForm,
+  onClose,
+  onSubmit,
+  token,
+  onSaveMultiple,
+  budgetThresholds,
+  initialTab = "manual",
+  todayLoggedOrConfirmed = false,
+  onConfirmNoSpendToday,
+}) {
   const [inputTab, setInputTab] = useState(initialTab); // "manual" | "text" | "voice" | "image"
   const [showCatList, setShowCatList] = useState(false);
   const [catError, setCatError] = useState(false);
@@ -5061,6 +5338,29 @@ function AddTxModal({ form, setForm, onClose, onSubmit, token, onSaveMultiple, b
               >
                 Lưu giao dịch
               </button>
+              {!todayLoggedOrConfirmed && onConfirmNoSpendToday && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onConfirmNoSpendToday();
+                    onClose();
+                  }}
+                  style={{
+                    width: "100%",
+                    marginTop: 8,
+                    background: "rgba(31, 111, 99, 0.08)",
+                    border: `1px dashed rgba(31, 111, 99, 0.35)`,
+                    borderRadius: 10,
+                    padding: "9px 0",
+                    fontWeight: 600,
+                    fontSize: 12,
+                    color: T.tealDark,
+                    cursor: "pointer",
+                  }}
+                >
+                  Hôm nay không phát sinh chi tiêu ✓
+                </button>
+              )}
             </>
           )}
 

@@ -1,15 +1,39 @@
 import React, { useState } from "react";
-import { CheckCircle2, Sparkles } from "lucide-react";
+import {
+  CheckCircle2,
+  Sparkles,
+  Award,
+  CalendarCheck,
+  ShieldCheck,
+  Wallet,
+  Scale,
+  PiggyBank,
+  Compass,
+} from "lucide-react";
 import WeeklyReportContent from "./WeeklyReportContent";
+import {
+  MILESTONE_DEFINITIONS,
+  getNewWeekStarterGoal,
+} from "../../utils/weeklyMilestones";
 
 const T = {
   paper: "#F1EEE3",
   teal: "#1F6F63",
   tealDark: "#123F38",
   gold: "#D9A441",
+  goldDark: "#8C6620",
   ink: "#20302C",
   inkSoft: "#5B6660",
   border: "#D9D3C1",
+  card: "#FBFAF4",
+};
+
+const ICON_MAP = {
+  CalendarCheck,
+  ShieldCheck,
+  Wallet,
+  Scale,
+  PiggyBank,
 };
 
 /**
@@ -24,11 +48,18 @@ export default function WeeklyFocusModal({
   token,
   userId,
   cachedDbInsights,
+  milestoneRecord = null,
+  currentWeekMetrics = null,
   onAcknowledge,
 }) {
   const [submitting, setSubmitting] = useState(false);
 
   if (!isOpen || !report) return null;
+
+  const unlockedBadges = MILESTONE_DEFINITIONS.filter(
+    (def) => milestoneRecord?.milestones?.[def.id]?.unlocked
+  );
+  const starterGoalText = getNewWeekStarterGoal(report, currentWeekMetrics);
 
   async function handleAck() {
     if (submitting) return;
@@ -136,6 +167,168 @@ export default function WeeklyFocusModal({
             flex: 1,
           }}
         >
+          {/* Điểm chạm 1 — Vinh danh Cột mốc tuần vừa chinh phục (hoặc Khởi động tuần mới) */}
+          <div style={{ marginBottom: 11 }}>
+            {unlockedBadges.length > 0 ? (
+              <div
+                style={{
+                  background: `linear-gradient(145deg, ${T.tealDark}, #174B43)`,
+                  borderRadius: 16,
+                  border: `1.5px solid ${T.gold}`,
+                  padding: "12px 13px",
+                  color: "#F1EEE3",
+                  boxShadow: "0 8px 22px rgba(18, 63, 56, 0.22)",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    marginBottom: 9,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <Award size={16} color={T.gold} />
+                    <span
+                      style={{
+                        fontSize: 13,
+                        fontWeight: 700,
+                        fontFamily: "'Space Grotesk', sans-serif",
+                        color: "#FDE68A",
+                      }}
+                    >
+                      Cột mốc tuần vừa chinh phục
+                    </span>
+                  </div>
+                  <span
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      background: "rgba(217, 164, 65, 0.22)",
+                      border: "1px solid rgba(217, 164, 65, 0.55)",
+                      color: "#FDE68A",
+                      padding: "2px 8px",
+                      borderRadius: 99,
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {unlockedBadges.length}/5 huy hiệu
+                  </span>
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+                  {unlockedBadges.map((badge) => {
+                    const Icon = ICON_MAP[badge.iconName] || Award;
+                    return (
+                      <div
+                        key={badge.id}
+                        style={{
+                          background: "rgba(251, 250, 244, 0.09)",
+                          border: "1px solid rgba(217, 164, 65, 0.35)",
+                          borderRadius: 11,
+                          padding: "8px 10px",
+                          display: "flex",
+                          alignItems: "flex-start",
+                          gap: 9,
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: 30,
+                            height: 30,
+                            borderRadius: 9,
+                            background: "linear-gradient(135deg, rgba(217, 164, 65, 0.3), rgba(217, 164, 65, 0.12))",
+                            border: `1px solid ${T.gold}`,
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            color: "#FDE68A",
+                            flexShrink: 0,
+                          }}
+                        >
+                          <Icon size={15} />
+                        </div>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                              flexWrap: "wrap",
+                            }}
+                          >
+                            <span
+                              style={{
+                                fontSize: 12.2,
+                                fontWeight: 700,
+                                color: "#FFFFFF",
+                                fontFamily: "'Space Grotesk', sans-serif",
+                              }}
+                            >
+                              {badge.title}
+                            </span>
+                            <span
+                              style={{
+                                fontSize: 9.8,
+                                fontWeight: 700,
+                                color: "#FDE68A",
+                                background: "rgba(217, 164, 65, 0.22)",
+                                padding: "1px 6px",
+                                borderRadius: 6,
+                              }}
+                            >
+                              {badge.shortBadge}
+                            </span>
+                          </div>
+                          <div
+                            style={{
+                              fontSize: 11.2,
+                              lineHeight: 1.4,
+                              color: "rgba(241, 238, 227, 0.9)",
+                              marginTop: 2,
+                            }}
+                          >
+                            {badge.affirmation}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div
+                style={{
+                  background: "linear-gradient(135deg, rgba(217, 164, 65, 0.16), rgba(31, 111, 99, 0.08))",
+                  border: `1.5px solid rgba(217, 164, 65, 0.5)`,
+                  borderRadius: 15,
+                  padding: "11px 13px",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    fontSize: 13,
+                    fontWeight: 700,
+                    color: T.tealDark,
+                    fontFamily: "'Space Grotesk', sans-serif",
+                    marginBottom: 4,
+                  }}
+                >
+                  <Compass size={16} color={T.goldDark} />
+                  <span>Khởi động tuần mới</span>
+                </div>
+                <div style={{ fontSize: 12, lineHeight: 1.45, color: T.ink }}>
+                  {starterGoalText}
+                </div>
+              </div>
+            )}
+          </div>
+
           <WeeklyReportContent
             report={report}
             token={token}

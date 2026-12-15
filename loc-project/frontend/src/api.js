@@ -202,6 +202,15 @@ export const weeklyReportsApi = {
     }),
 };
 
+export const weeklyMilestonesApi = {
+  list: (token) => request("/weekly-milestones", { token }),
+  sync: (token, items) =>
+    request("/weekly-milestones/sync", { method: "PUT", token, body: { items } }),
+  confirmNoSpend: (token, day_date) =>
+    request("/weekly-milestones/no-spend", { method: "POST", token, body: { day_date } }),
+  reset: (token) => request("/weekly-milestones", { method: "DELETE", token }),
+};
+
 export const virtualDeductionsApi = {
   list: (token) => request("/virtual-deductions", { token }),
   create: (token, payload) =>

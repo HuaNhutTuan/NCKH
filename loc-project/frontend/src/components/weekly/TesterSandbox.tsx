@@ -1,5 +1,15 @@
 import React, { useState } from "react";
-import { X, FlaskConical, CalendarClock, Sparkles, CheckCircle2, Landmark } from "lucide-react";
+import {
+  X,
+  FlaskConical,
+  CalendarClock,
+  Sparkles,
+  CheckCircle2,
+  Landmark,
+  Award,
+  BellRing,
+  RotateCcw,
+} from "lucide-react";
 import { addDaysYMD, getTodayVN } from "../../utils/weeklyReport";
 
 const T = {
@@ -9,6 +19,7 @@ const T = {
   teal: "#1F6F63",
   tealDark: "#123F38",
   gold: "#D9A441",
+  goldDark: "#8C6620",
   card: "#FBFAF4",
   border: "#D9D3C1",
 };
@@ -18,6 +29,12 @@ interface BorrowingAnalytics {
   essential_borrowing_amount: number;
   desire_borrowing_count?: number;
   essential_positive_balance: boolean;
+}
+
+interface MilestoneSummary {
+  currentWeekUnlocked: number;
+  totalEarned: number;
+  weeklyWinStreak: number;
 }
 
 interface TesterSandboxProps {
@@ -30,6 +47,10 @@ interface TesterSandboxProps {
   onPreviewMondayModal?: () => void;
   loggingStreak?: number;
   currentWeekRecordedDays?: number;
+  onSimulateFullWeekMilestones?: () => Promise<void> | void;
+  onTestSevenDayToast?: () => void;
+  onResetMilestones?: () => Promise<void> | void;
+  milestoneSummary?: MilestoneSummary;
 }
 
 export default function TesterSandbox({
@@ -42,6 +63,10 @@ export default function TesterSandbox({
   onPreviewMondayModal,
   loggingStreak = 0,
   currentWeekRecordedDays = 0,
+  onSimulateFullWeekMilestones,
+  onTestSevenDayToast,
+  onResetMilestones,
+  milestoneSummary,
 }: TesterSandboxProps) {
   const [busy, setBusy] = useState(false);
   const [resultMsg, setResultMsg] = useState("");
@@ -86,6 +111,34 @@ export default function TesterSandbox({
     }
   }
 
+  async function handleSimFullWeekMilestones() {
+    if (busy || !onSimulateFullWeekMilestones) return;
+    setBusy(true);
+    setResultMsg("");
+    try {
+      await onSimulateFullWeekMilestones();
+      onClose();
+    } catch (err: any) {
+      setResultMsg(`Lỗi: ${err?.message || "Không thể giả lập bộ 5 huy hiệu tuần."}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResetMilestones() {
+    if (busy || !onResetMilestones) return;
+    setBusy(true);
+    setResultMsg("");
+    try {
+      await onResetMilestones();
+      setResultMsg("Đã xóa toàn bộ lịch sử huy hiệu tuần (reset về 0) để test lại từ đầu.");
+    } catch (err: any) {
+      setResultMsg(`Lỗi: ${err?.message || "Không thể reset tủ huy hiệu."}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div
       role="dialog"
@@ -110,11 +163,14 @@ export default function TesterSandbox({
         style={{
           width: "100%",
           maxWidth: 390,
+          maxHeight: "90vh",
           background: T.paper,
           borderRadius: 18,
           border: `1.5px solid ${T.border}`,
           boxShadow: "0 20px 50px rgba(0,0,0,0.35)",
           overflow: "hidden",
+          display: "flex",
+          flexDirection: "column",
         }}
       >
         <div
@@ -125,6 +181,7 @@ export default function TesterSandbox({
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            flexShrink: 0,
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -136,6 +193,7 @@ export default function TesterSandbox({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Đóng Tester Sandbox"
             style={{
               background: "rgba(255,255,255,0.12)",
               border: "none",
@@ -153,7 +211,17 @@ export default function TesterSandbox({
           </button>
         </div>
 
-        <div style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+        <div
+          className="loc-scroll"
+          style={{
+            padding: 14,
+            display: "flex",
+            flexDirection: "column",
+            gap: 10,
+            overflowY: "auto",
+            overscrollBehavior: "contain",
+          }}
+        >
           <div
             style={{
               background: T.card,
@@ -232,6 +300,130 @@ export default function TesterSandbox({
               <Sparkles size={15} color={T.gold} />
               <span>Xem thử Pop-up Sáng Thứ 2</span>
             </button>
+          )}
+
+          {/* Nhóm nút Test Mục 3.2 (Khen thưởng cột mốc tuần) */}
+          {(onSimulateFullWeekMilestones || onTestSevenDayToast || onResetMilestones) && (
+            <div
+              style={{
+                background: T.card,
+                border: `1.5px solid rgba(217, 164, 65, 0.55)`,
+                borderRadius: 12,
+                padding: "10px 12px",
+                display: "flex",
+                flexDirection: "column",
+                gap: 7,
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 6,
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    color: T.tealDark,
+                  }}
+                >
+                  <Award size={14} color={T.goldDark} />
+                  <span>Test Mục 3.2 (Khen thưởng cột mốc tuần)</span>
+                </div>
+                {milestoneSummary && (
+                  <span style={{ fontSize: 10, fontWeight: 700, color: T.goldDark }}>
+                    {milestoneSummary.totalEarned} lượt · {milestoneSummary.weeklyWinStreak}w
+                  </span>
+                )}
+              </div>
+
+              {onSimulateFullWeekMilestones && (
+                <button
+                  type="button"
+                  onClick={handleSimFullWeekMilestones}
+                  disabled={busy}
+                  style={{
+                    width: "100%",
+                    padding: "9px 10px",
+                    borderRadius: 10,
+                    border: `1px solid ${T.gold}`,
+                    background: `linear-gradient(135deg, ${T.tealDark}, ${T.teal})`,
+                    color: "#FDE68A",
+                    fontSize: 12,
+                    fontWeight: 700,
+                    cursor: busy ? "wait" : "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 6,
+                  }}
+                >
+                  <Sparkles size={14} color={T.gold} />
+                  <span>Giả lập đạt trọn bộ 5 huy hiệu tuần</span>
+                </button>
+              )}
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 7 }}>
+                {onTestSevenDayToast && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onTestSevenDayToast();
+                      setResultMsg("Đã bắn Toast chúc mừng chạm mốc 7/7 ngày (tự ẩn sau 4 giây).");
+                    }}
+                    style={{
+                      padding: "9px 8px",
+                      borderRadius: 10,
+                      border: `1px solid rgba(31, 111, 99, 0.35)`,
+                      background: "rgba(31, 111, 99, 0.1)",
+                      color: T.tealDark,
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 5,
+                      textAlign: "center",
+                    }}
+                  >
+                    <BellRing size={13} color={T.teal} />
+                    <span>Test Toast chạm mốc 7/7 ngày</span>
+                  </button>
+                )}
+                {onResetMilestones && (
+                  <button
+                    type="button"
+                    onClick={handleResetMilestones}
+                    disabled={busy}
+                    style={{
+                      padding: "9px 8px",
+                      borderRadius: 10,
+                      border: "1px solid rgba(174, 76, 59, 0.35)",
+                      background: "rgba(174, 76, 59, 0.08)",
+                      color: "#9A3412",
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      cursor: busy ? "wait" : "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 5,
+                      textAlign: "center",
+                    }}
+                  >
+                    <RotateCcw size={13} />
+                    <span>Reset tủ huy hiệu</span>
+                  </button>
+                )}
+              </div>
+            </div>
           )}
 
           {/* Nhóm nút Test Mục 2.6 (Vay mượn) */}

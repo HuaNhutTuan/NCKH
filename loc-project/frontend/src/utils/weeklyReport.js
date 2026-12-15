@@ -210,7 +210,7 @@ function detectLatteFactor(expenses, totalExpense) {
 /**
  * Tính toàn bộ số liệu cho một tuần (Thứ 2 -> Chủ nhật)
  */
-export function computeWeeklyReport(transactions = [], weekMondayYMD, catMetaFn, budgetOverview = null) {
+export function computeWeeklyReport(transactions = [], weekMondayYMD, catMetaFn, budgetOverview = null, noSpendDays = []) {
   const todayYMD = getTodayVN();
   const currentMondayYMD = getMondayOfWeek(todayYMD);
   const weekSundayYMD = addDaysYMD(weekMondayYMD, 6);
@@ -238,6 +238,13 @@ export function computeWeeklyReport(transactions = [], weekMondayYMD, catMetaFn,
     const logD = normalizeTxDate(t.logged_date || t.transaction_date || t.date);
     if (logD && logD >= weekMondayYMD && logD <= weekSundayYMD) {
       loggedDateSet.add(logD);
+    }
+  });
+
+  (noSpendDays || []).forEach((d) => {
+    const nd = normalizeTxDate(d);
+    if (nd && nd >= weekMondayYMD && nd <= weekSundayYMD) {
+      loggedDateSet.add(nd);
     }
   });
 
