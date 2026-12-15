@@ -1,27 +1,55 @@
 import React, { useState } from "react";
-import { Wallet, Calendar, Sparkles, ChevronRight, CheckCircle2, UserCheck } from "lucide-react";
+import { Wallet, Calendar, Sparkles, ChevronRight, Bell, CheckCircle2, ShieldCheck } from "lucide-react";
 import { formatThousands, parseThousands, handleNumericChange } from "../../utils/format";
+import { BUDGET_METHODS } from "../../utils/budgetMethods";
 
-export default function OnboardingModal({ isOpen, onClose, onComplete }) {
+const T = {
+  paper: "#F1EEE3",
+  ink: "#20302C",
+  inkSoft: "#5B6660",
+  teal: "#1F6F63",
+  tealDark: "#123F38",
+  gold: "#D9A441",
+  goldDark: "#8C6620",
+  card: "#FBFAF4",
+  border: "#D9D3C1",
+};
+
+const QUICK_CHIPS = [
+  { amount: 2000000, label: "2 triệu" },
+  { amount: 3000000, label: "3 triệu" },
+  { amount: 4000000, label: "4 triệu" },
+  { amount: 5000000, label: "5 triệu" },
+];
+
+export default function OnboardingModal({ isOpen, onSkip, onComplete }) {
   const [step, setStep] = useState(1);
-  const [initialBalance, setInitialBalance] = useState("");
+  const [budgetText, setBudgetText] = useState("");
   const [payday, setPayday] = useState(1);
-  const [livingSituation, setLivingSituation] = useState("");
-  const [monthlyIncomeEstimate, setMonthlyIncomeEstimate] = useState("");
-  const [financialGoal, setFinancialGoal] = useState("");
+  const [selectedMethod, setSelectedMethod] = useState("method3_need_want_save");
+  const [enableHabitReminder, setEnableHabitReminder] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
 
   if (!isOpen) return null;
 
-  const quickAmounts = [500000, 1000000, 2000000, 3000000];
+  const parsedAmount = parseThousands(budgetText) || 0;
+  const canContinue = parsedAmount > 0;
+  const todayDay = new Date().getDate();
 
-  function handleFinish() {
-    onComplete({
-      initialBalance: parseThousands(initialBalance) || 0,
-      payday_day: parseInt(payday) || 1,
-      living_situation: livingSituation,
-      monthly_income_estimate: parseThousands(monthlyIncomeEstimate) || 0,
-      financial_goal: financialGoal,
-    });
+  async function handleFinish(openVirtualSurvey = false) {
+    if (submitting || parsedAmount <= 0) return;
+    setSubmitting(true);
+    try {
+      await onComplete({
+        totalBudget: parsedAmount,
+        payday_day: Math.min(31, Math.max(1, parseInt(payday, 10) || 1)),
+        method: selectedMethod,
+        enableHabitReminder,
+        openVirtualSurvey,
+      });
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -29,7 +57,7 @@ export default function OnboardingModal({ isOpen, onClose, onComplete }) {
       style={{
         position: "fixed",
         inset: 0,
-        backgroundColor: "rgba(32, 48, 44, 0.75)",
+        backgroundColor: "rgba(32, 48, 44, 0.78)",
         backdropFilter: "blur(4px)",
         display: "flex",
         alignItems: "center",
@@ -41,340 +69,381 @@ export default function OnboardingModal({ isOpen, onClose, onComplete }) {
       <div
         style={{
           width: "100%",
-          maxWidth: 380,
-          backgroundColor: "#F1EEE3",
-          border: "1px solid #D9D3C1",
-          borderRadius: 18,
-          padding: "24px 20px",
-          boxShadow: "0 16px 40px rgba(0,0,0,0.3)",
+          maxWidth: 390,
+          maxHeight: "92vh",
+          overflowY: "auto",
+          backgroundColor: T.paper,
+          border: `1px solid ${T.border}`,
+          borderRadius: 20,
+          padding: "22px 18px 18px",
+          boxShadow: "0 16px 40px rgba(0,0,0,0.32)",
           fontFamily: "'Inter', sans-serif",
-          animation: "scaleInModal 0.25s cubic-bezier(0.2, 0.8, 0.2, 1)",
         }}
       >
         {/* Header */}
-        <div style={{ textAlign: "center", marginBottom: 18 }}>
+        <div style={{ textAlign: "center", marginBottom: 14 }}>
           <div
             style={{
-              width: 44,
-              height: 44,
+              width: 42,
+              height: 42,
               borderRadius: 12,
-              background: "#1F6F63",
+              background: T.teal,
               color: "#fff",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              margin: "0 auto 10px",
-              boxShadow: "0 4px 12px rgba(31,111,99,0.3)",
+              margin: "0 auto 9px",
+              boxShadow: "0 4px 12px rgba(31,111,99,0.28)",
             }}
           >
-            <Sparkles size={24} />
+            <Sparkles size={22} />
           </div>
-          <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: "#123F38", fontFamily: "'Space Grotesk', sans-serif" }}>
-            Chào mừng đến với EduFin!
+          <h2
+            style={{
+              margin: 0,
+              fontSize: 17.5,
+              fontWeight: 700,
+              color: T.tealDark,
+              fontFamily: "'Space Grotesk', sans-serif",
+            }}
+          >
+            {step === 1 ? "Bạn đang có bao nhiêu cho tháng này?" : "Chọn cách chia ngân sách"}
           </h2>
-          <p style={{ margin: "4px 0 0", fontSize: 12, color: "#5B6660" }}>
-            Hệ thống Giáo dục & Rèn luyện Kỹ năng Quản lý Tài chính Cá nhân dành cho Sinh viên.
+          <p style={{ margin: "4px 0 0", fontSize: 12, color: T.inkSoft }}>
+            {step === 1
+              ? "Thiết lập nhanh trong 20 giây để tính đúng Hạn mức ngày."
+              : "Có thể thay đổi bất cứ lúc nào trong tab Ngân sách."}
           </p>
         </div>
 
-        {/* Step indicators */}
-        <div style={{ display: "flex", gap: 6, marginBottom: 20 }}>
-          {[1, 2, 3].map((s) => (
+        {/* 2-Step Progress */}
+        <div style={{ display: "flex", gap: 6, marginBottom: 18 }}>
+          {[1, 2].map((s) => (
             <div
               key={s}
               style={{
                 flex: 1,
                 height: 4,
                 borderRadius: 2,
-                backgroundColor: s <= step ? "#1F6F63" : "#D9D3C1",
-                transition: "background-color 0.3s ease",
+                backgroundColor: s <= step ? T.teal : T.border,
+                transition: "background-color 0.25s ease",
               }}
             />
           ))}
         </div>
 
-        {/* Step 1: Initial Balance */}
+        {/* Bước 1: Nhập số tiền hiện có / Ngân sách kỳ này */}
         {step === 1 && (
           <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-              <Wallet size={18} color="#1F6F63" />
-              <span style={{ fontSize: 13, fontWeight: 700, color: "#20302C" }}>
-                Số tiền bạn hiện có trong ví / tài khoản:
+            <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 8 }}>
+              <Wallet size={16} color={T.teal} />
+              <span style={{ fontSize: 12.5, fontWeight: 700, color: T.ink }}>
+                Số tiền hiện có / Ngân sách kỳ này
               </span>
-            </div>
-            <div style={{ position: "relative", marginBottom: 12 }}>
-              <input
-                type="text"
-                inputMode="numeric"
-                placeholder="VD: 1.500.000"
-                value={initialBalance}
-                onChange={(e) => handleNumericChange(e, (formatted) => setInitialBalance(formatted))}
-                autoFocus
-                style={{
-                  width: "100%",
-                  padding: "12px 14px",
-                  paddingRight: 32,
-                  borderRadius: 10,
-                  border: "1px solid #D9D3C1",
-                  fontSize: 16,
-                  fontWeight: 700,
-                  backgroundColor: "#FBFAF4",
-                  color: "#20302C",
-                  boxSizing: "border-box",
-                }}
-              />
-              <span style={{ position: "absolute", right: 14, top: "50%", transform: "translateY(-50%)", fontSize: 13, color: "#5B6660", fontWeight: 600 }}>
-                đ
-              </span>
-            </div>
-
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 20 }}>
-              {quickAmounts.map((amt) => (
-                <button
-                  key={amt}
-                  type="button"
-                  onClick={() => setInitialBalance(formatThousands(amt))}
-                  style={{
-                    padding: "4px 9px",
-                    borderRadius: 8,
-                    border: "1px solid #D9D3C1",
-                    background: "#FBFAF4",
-                    fontSize: 11.5,
-                    fontWeight: 600,
-                    color: "#1F6F63",
-                    cursor: "pointer",
-                  }}
-                >
-                  {(amt / 1000).toLocaleString("vi-VN")}k
-                </button>
-              ))}
-            </div>
-
-            <button
-              onClick={() => setStep(2)}
-              style={{
-                width: "100%",
-                background: "#1F6F63",
-                color: "#fff",
-                border: "none",
-                borderRadius: 10,
-                padding: "11px 0",
-                fontSize: 13,
-                fontWeight: 700,
-                cursor: "pointer",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 6,
-              }}
-            >
-              Tiếp theo <ChevronRight size={16} />
-            </button>
-          </div>
-        )}
-
-        {/* Step 2: Payday */}
-        {step === 2 && (
-          <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-              <Calendar size={18} color="#D9A441" />
-              <span style={{ fontSize: 13, fontWeight: 700, color: "#20302C" }}>
-                Ngày nhận chu cấp / lương hàng tháng:
-              </span>
-            </div>
-            <p style={{ fontSize: 11.5, color: "#5B6660", margin: "0 0 12px" }}>
-              Hệ thống sẽ tính toán số ngày còn lại đến ngày này để chia đều hạn mức tiêu.
-            </p>
-
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 20 }}>
-              <span style={{ fontSize: 13, color: "#5B6660", fontWeight: 600 }}>Ngày</span>
-              <input
-                type="number"
-                min={1}
-                max={31}
-                value={payday}
-                onChange={(e) => setPayday(Math.min(31, Math.max(1, parseInt(e.target.value) || 1)))}
-                style={{
-                  width: 70,
-                  padding: "10px 8px",
-                  borderRadius: 8,
-                  border: "1px solid #D9D3C1",
-                  fontSize: 16,
-                  fontWeight: 700,
-                  textAlign: "center",
-                  backgroundColor: "#FBFAF4",
-                  color: "#123F38",
-                }}
-              />
-              <span style={{ fontSize: 13, color: "#5B6660", fontWeight: 600 }}>hàng tháng</span>
-            </div>
-
-            <div style={{ display: "flex", gap: 8 }}>
-              <button
-                onClick={() => setStep(1)}
-                style={{
-                  flex: 1,
-                  background: "#FBFAF4",
-                  border: "1px solid #D9D3C1",
-                  borderRadius: 10,
-                  padding: "11px 0",
-                  fontSize: 13,
-                  fontWeight: 600,
-                  color: "#5B6660",
-                  cursor: "pointer",
-                }}
-              >
-                Quay lại
-              </button>
-              <button
-                onClick={() => setStep(3)}
-                style={{
-                  flex: 1.5,
-                  background: "#1F6F63",
-                  color: "#fff",
-                  border: "none",
-                  borderRadius: 10,
-                  padding: "11px 0",
-                  fontSize: 13,
-                  fontWeight: 700,
-                  cursor: "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 6,
-                }}
-              >
-                Tiếp theo <ChevronRight size={16} />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Step 3: Personalization for AI */}
-        {step === 3 && (
-          <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-              <UserCheck size={18} color="#1F6F63" />
-              <span style={{ fontSize: 13, fontWeight: 700, color: "#20302C" }}>
-                Giúp Trợ lý AI Tuấn hiểu bạn hơn (tùy chọn):
-              </span>
-            </div>
-            <p style={{ fontSize: 11.5, color: "#5B6660", margin: "0 0 10px" }}>
-              Tuấn sẽ dựa vào đây để tư vấn sát với năng lực tài chính và thói quen của bạn.
-            </p>
-
-            <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginBottom: 10 }}>
-              {["Ở trọ tự lập", "Ở ký túc xá", "Ở cùng gia đình"].map((opt) => (
-                <button
-                  key={opt}
-                  type="button"
-                  onClick={() => setLivingSituation(opt)}
-                  style={{
-                    padding: "4px 9px",
-                    borderRadius: 12,
-                    border: `1px solid ${livingSituation === opt ? "#1F6F63" : "#D9D3C1"}`,
-                    background: livingSituation === opt ? "rgba(31,111,99,0.12)" : "#FBFAF4",
-                    fontSize: 11,
-                    fontWeight: 600,
-                    color: livingSituation === opt ? "#123F38" : "#5B6660",
-                    cursor: "pointer",
-                  }}
-                >
-                  {opt}
-                </button>
-              ))}
             </div>
 
             <div style={{ position: "relative", marginBottom: 10 }}>
               <input
                 type="text"
                 inputMode="numeric"
-                placeholder="Thu nhập / chu cấp hàng tháng (VD: 3.500.000)"
-                value={monthlyIncomeEstimate}
-                onChange={(e) => handleNumericChange(e, (v) => setMonthlyIncomeEstimate(v))}
+                placeholder="VD: 3.000.000"
+                value={budgetText}
+                onChange={(e) => handleNumericChange(e, (formatted) => setBudgetText(formatted))}
+                autoFocus
                 style={{
                   width: "100%",
-                  padding: "10px 12px",
-                  paddingRight: 28,
-                  borderRadius: 10,
-                  border: "1px solid #D9D3C1",
-                  fontSize: 13,
-                  backgroundColor: "#FBFAF4",
-                  color: "#20302C",
+                  padding: "13px 36px 13px 14px",
+                  borderRadius: 12,
+                  border: `1.5px solid ${canContinue ? T.teal : T.border}`,
+                  fontSize: 19,
+                  fontWeight: 700,
+                  backgroundColor: T.card,
+                  color: T.tealDark,
                   boxSizing: "border-box",
+                  fontFamily: "'Space Grotesk', sans-serif",
                 }}
               />
-              <span style={{ position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)", fontSize: 12, color: "#5B6660" }}>đ</span>
+              <span
+                style={{
+                  position: "absolute",
+                  right: 14,
+                  top: "50%",
+                  transform: "translateY(-50%)",
+                  fontSize: 14,
+                  color: T.inkSoft,
+                  fontWeight: 700,
+                }}
+              >
+                đ
+              </span>
             </div>
 
-            <input
-              type="text"
-              placeholder="Mục tiêu tài chính (VD: Tiết kiệm mua laptop, không âm cuối tháng)"
-              value={financialGoal}
-              onChange={(e) => setFinancialGoal(e.target.value)}
+            {/* 4 nút chip chọn nhanh */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6, marginBottom: 16 }}>
+              {QUICK_CHIPS.map((chip) => {
+                const active = parsedAmount === chip.amount;
+                return (
+                  <button
+                    key={chip.amount}
+                    type="button"
+                    onClick={() => setBudgetText(formatThousands(chip.amount))}
+                    style={{
+                      padding: "7px 4px",
+                      borderRadius: 10,
+                      border: `1px solid ${active ? T.teal : T.border}`,
+                      background: active ? "rgba(31,111,99,0.12)" : T.card,
+                      fontSize: 12,
+                      fontWeight: 700,
+                      color: active ? T.tealDark : T.teal,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Tùy chọn gọn Ngày bắt đầu chu kỳ */}
+            <div
               style={{
-                width: "100%",
+                background: T.card,
+                border: `1px solid ${T.border}`,
+                borderRadius: 12,
                 padding: "10px 12px",
-                borderRadius: 10,
-                border: "1px solid #D9D3C1",
-                fontSize: 12.5,
-                backgroundColor: "#FBFAF4",
-                color: "#20302C",
-                boxSizing: "border-box",
                 marginBottom: 16,
               }}
-            />
-
-            <div style={{ display: "flex", gap: 8 }}>
-              <button
-                onClick={() => setStep(2)}
-                style={{
-                  flex: 1,
-                  background: "#FBFAF4",
-                  border: "1px solid #D9D3C1",
-                  borderRadius: 10,
-                  padding: "11px 0",
-                  fontSize: 13,
-                  fontWeight: 600,
-                  color: "#5B6660",
-                  cursor: "pointer",
-                }}
-              >
-                Quay lại
-              </button>
-              <button
-                onClick={handleFinish}
-                style={{
-                  flex: 1.8,
-                  background: "#D9A441",
-                  color: "#3A2A08",
-                  border: "none",
-                  borderRadius: 10,
-                  padding: "11px 0",
-                  fontSize: 13,
-                  fontWeight: 700,
-                  cursor: "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 6,
-                  boxShadow: "0 4px 12px rgba(217,164,65,0.3)",
-                }}
-              >
-                <CheckCircle2 size={16} /> Bắt đầu sử dụng
-              </button>
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <Calendar size={14} color={T.goldDark} />
+                  <span style={{ fontSize: 12, fontWeight: 600, color: T.ink }}>
+                    Ngày bắt đầu chu kỳ
+                  </span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                  <button
+                    type="button"
+                    onClick={() => setPayday(1)}
+                    style={{
+                      padding: "4px 8px",
+                      borderRadius: 8,
+                      border: `1px solid ${payday === 1 ? T.teal : T.border}`,
+                      background: payday === 1 ? "rgba(31,111,99,0.1)" : T.paper,
+                      color: payday === 1 ? T.tealDark : T.inkSoft,
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Ngày 01
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPayday(todayDay)}
+                    style={{
+                      padding: "4px 8px",
+                      borderRadius: 8,
+                      border: `1px solid ${payday === todayDay && todayDay !== 1 ? T.teal : T.border}`,
+                      background: payday === todayDay && todayDay !== 1 ? "rgba(31,111,99,0.1)" : T.paper,
+                      color: payday === todayDay && todayDay !== 1 ? T.tealDark : T.inkSoft,
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Hôm nay ({todayDay})
+                  </button>
+                  <input
+                    type="number"
+                    min={1}
+                    max={31}
+                    value={payday}
+                    onChange={(e) => setPayday(Math.min(31, Math.max(1, parseInt(e.target.value, 10) || 1)))}
+                    style={{
+                      width: 44,
+                      padding: "4px 5px",
+                      borderRadius: 8,
+                      border: `1px solid ${T.border}`,
+                      fontSize: 12,
+                      fontWeight: 700,
+                      textAlign: "center",
+                      background: T.paper,
+                      color: T.tealDark,
+                    }}
+                  />
+                </div>
+              </div>
             </div>
+
+            <button
+              type="button"
+              disabled={!canContinue}
+              onClick={() => setStep(2)}
+              style={{
+                width: "100%",
+                background: canContinue ? T.teal : "#9BB7B2",
+                color: "#fff",
+                border: "none",
+                borderRadius: 12,
+                padding: "12px 0",
+                fontSize: 13.5,
+                fontWeight: 700,
+                cursor: canContinue ? "pointer" : "not-allowed",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 6,
+                marginBottom: 8,
+              }}
+            >
+              <span>Tiếp tục</span>
+              <ChevronRight size={16} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSkip?.()}
+              style={{
+                width: "100%",
+                background: "none",
+                border: "none",
+                padding: "6px 0",
+                fontSize: 12,
+                fontWeight: 600,
+                color: T.inkSoft,
+                cursor: "pointer",
+              }}
+            >
+              Để sau
+            </button>
           </div>
         )}
 
-        <div style={{ textAlign: "center", marginTop: 14 }}>
-          <button
-            onClick={onClose}
-            style={{ background: "none", border: "none", fontSize: 11.5, color: "#5B6660", cursor: "pointer", textDecoration: "underline" }}
-          >
-            Bỏ qua, tôi sẽ thiết lập sau
-          </button>
-        </div>
+        {/* Bước 2: Chọn nhanh cách chia ngân sách & Bật nhắc ghi chép */}
+        {step === 2 && (
+          <div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 }}>
+              {BUDGET_METHODS.map((m) => {
+                const active = selectedMethod === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setSelectedMethod(m.id)}
+                    style={{
+                      textAlign: "left",
+                      padding: "10px 12px",
+                      borderRadius: 12,
+                      border: `1.5px solid ${active ? T.teal : T.border}`,
+                      background: active ? "rgba(31, 111, 99, 0.1)" : T.card,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                      <span style={{ fontSize: 13, fontWeight: 700, color: active ? T.tealDark : T.ink }}>
+                        {m.shortName}
+                      </span>
+                      {active && <CheckCircle2 size={15} color={T.teal} />}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: T.inkSoft, marginTop: 3, lineHeight: 1.4 }}>
+                      {m.groups.map((g) => `${g.label} ${g.defaultPct}%`).join(" · ")}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Công tắc nhỏ mặc định Bật: Nhắc ghi chép 7 ngày đầu */}
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                background: "rgba(217, 164, 65, 0.12)",
+                border: `1px solid ${T.gold}66`,
+                borderRadius: 11,
+                padding: "9px 11px",
+                marginBottom: 16,
+                cursor: "pointer",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, fontWeight: 600, color: T.ink, lineHeight: 1.35 }}>
+                <Bell size={15} color={T.goldDark} style={{ flexShrink: 0 }} />
+                <span>Nhắc mình ghi chép nhẹ trong 7 ngày đầu để tạo thói quen</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={enableHabitReminder}
+                onChange={(e) => setEnableHabitReminder(e.target.checked)}
+                style={{ accentColor: T.teal, width: 17, height: 17, cursor: "pointer", flexShrink: 0 }}
+              />
+            </label>
+
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => handleFinish(false)}
+              style={{
+                width: "100%",
+                background: T.teal,
+                color: "#fff",
+                border: "none",
+                borderRadius: 12,
+                padding: "12px 0",
+                fontSize: 13.5,
+                fontWeight: 700,
+                cursor: submitting ? "wait" : "pointer",
+                marginBottom: 8,
+              }}
+            >
+              {submitting ? "Đang lưu..." : "Hoàn tất & Vào EduFin"}
+            </button>
+
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => handleFinish(true)}
+              style={{
+                width: "100%",
+                background: T.card,
+                color: T.tealDark,
+                border: `1px solid ${T.teal}55`,
+                borderRadius: 12,
+                padding: "10px 10px",
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: submitting ? "wait" : "pointer",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 5,
+                marginBottom: 6,
+              }}
+            >
+              <ShieldCheck size={14} color={T.teal} />
+              <span>Thiết lập thêm khoản cố định (Tiền trọ, điện...)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setStep(1)}
+              style={{
+                width: "100%",
+                background: "none",
+                border: "none",
+                padding: "4px 0",
+                fontSize: 11.5,
+                fontWeight: 600,
+                color: T.inkSoft,
+                cursor: "pointer",
+              }}
+            >
+              Quay lại bước 1
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

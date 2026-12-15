@@ -23,10 +23,14 @@ async function ensureBudgetPlanTables() {
         total_budget DECIMAL(14,2) NOT NULL DEFAULT 0,
         allocations JSON,
         priority_items JSON,
+        category_caps JSON,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       ) ENGINE=InnoDB;
     `);
+    try {
+      await pool.query("ALTER TABLE budget_plans ADD COLUMN category_caps JSON");
+    } catch { /* Đã có cột */ }
     await pool.query(`
       CREATE TABLE IF NOT EXISTS savings_jars (
         user_id INT PRIMARY KEY,
@@ -184,9 +188,22 @@ router.get("/", async (req, res) => {
   try {
     await ensureBudgetPlanTables();
     const [planRows] = await pool.query(
-      "SELECT method, total_budget, allocations, priority_items FROM budget_plans WHERE user_id = ?",
+      "SELECT method, total_budget, allocations, priority_items, category_caps FROM budget_plans WHERE user_id = ?",
       [req.userId]
     );
+
+    // Di trú (migrate) hạn mức danh mục cũ từ bảng budgets sang category_caps nếu chưa có
+    let legacyCaps = {};
+    try {
+      const [legacyRows] = await pool.query(
+        "SELECT category, monthly_limit FROM budgets WHERE user_id = ? AND monthly_limit > 0",
+        [req.userId]
+      );
+      for (const lr of legacyRows) {
+        const key = lr.category === "education" ? "study" : lr.category;
+        legacyCaps[key] = Number(lr.monthly_limit) || 0;
+      }
+    } catch {}
 
     let budget_plan;
     if (planRows.length === 0) {
@@ -195,15 +212,29 @@ router.get("/", async (req, res) => {
         total_budget: 0,
         allocations: { ...DEFAULT_ALLOCATIONS[DEFAULT_METHOD] },
         priority_items: [],
+        category_caps: legacyCaps,
       };
     } else {
       const row = planRows[0];
       const method = DEFAULT_ALLOCATIONS[row.method] ? row.method : DEFAULT_METHOD;
+      const storedCaps = parseJsonField(row.category_caps, null);
+      const hasStoredCaps = storedCaps && typeof storedCaps === "object" && Object.keys(storedCaps).length > 0;
+      const category_caps = hasStoredCaps ? storedCaps : legacyCaps;
+
+      // Lưu lại bản di trú vào budget_plans nếu vừa migrate từ budgets cũ
+      if (!hasStoredCaps && Object.keys(legacyCaps).length > 0) {
+        await pool.query(
+          "UPDATE budget_plans SET category_caps = ? WHERE user_id = ?",
+          [JSON.stringify(legacyCaps), req.userId]
+        ).catch(() => {});
+      }
+
       budget_plan = {
         method,
         total_budget: Number(row.total_budget) || 0,
         allocations: parseJsonField(row.allocations, { ...DEFAULT_ALLOCATIONS[method] }),
         priority_items: parseJsonField(row.priority_items, []),
+        category_caps,
       };
     }
 
@@ -225,26 +256,36 @@ router.put("/", async (req, res) => {
       ? req.body.allocations
       : { ...DEFAULT_ALLOCATIONS[method] };
     const priority_items = Array.isArray(req.body.priority_items) ? req.body.priority_items : [];
+    const rawCaps = req.body.category_caps && typeof req.body.category_caps === "object"
+      ? req.body.category_caps
+      : {};
+    const category_caps = {};
+    for (const [k, v] of Object.entries(rawCaps)) {
+      const num = Math.round(Number(v) || 0);
+      if (num > 0) category_caps[String(k)] = num;
+    }
 
     await pool.query(
-      `INSERT INTO budget_plans (user_id, method, total_budget, allocations, priority_items)
-       VALUES (?, ?, ?, ?, ?)
+      `INSERT INTO budget_plans (user_id, method, total_budget, allocations, priority_items, category_caps)
+       VALUES (?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          method = VALUES(method),
          total_budget = VALUES(total_budget),
          allocations = VALUES(allocations),
-         priority_items = VALUES(priority_items)`,
+         priority_items = VALUES(priority_items),
+         category_caps = VALUES(category_caps)`,
       [
         req.userId,
         method,
         total_budget,
         JSON.stringify(allocations),
         JSON.stringify(priority_items),
+        JSON.stringify(category_caps),
       ]
     );
 
     res.json({
-      budget_plan: { method, total_budget, allocations, priority_items },
+      budget_plan: { method, total_budget, allocations, priority_items, category_caps },
     });
   } catch (err) {
     console.error("Lỗi lưu budget-plan:", err);

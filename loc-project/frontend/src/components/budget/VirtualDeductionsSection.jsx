@@ -107,6 +107,27 @@ const NATURE_LABELS = {
   saving: { label: "Tiết kiệm", bg: "#E0F2FE", color: "#075985" },
 };
 
+// Nhóm hóa đơn có ngày chốt cụ thể (hiển thị ô Ngày đóng tùy chọn ngay)
+const FIXED_DUE_DAY_CHIP_IDS = new Set([
+  "rent",
+  "dorm_fee",
+  "elec",
+  "water",
+  "elec_water_shared",
+  "wifi",
+  "parking",
+  "data4g",
+  "digital_sub",
+  "installment",
+]);
+
+function parseOptionalDueDay(val) {
+  if (val === null || val === undefined || String(val).trim() === "") return null;
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.min(31, Math.max(1, Math.round(n)));
+}
+
 export default function VirtualDeductionsSection({
   token,
   userId,
@@ -119,6 +140,8 @@ export default function VirtualDeductionsSection({
   priorityGoal = null,
   onPushSurplusToGoal,
   onToast,
+  autoOpenSurvey = false,
+  onAutoOpenHandled,
 }) {
   const [surveyOpen, setSurveyOpen] = useState(false);
   const [surveyStep, setSurveyStep] = useState(1);
@@ -128,7 +151,8 @@ export default function VirtualDeductionsSection({
   const [activeChipId, setActiveChipId] = useState(null);
   const [customMode, setCustomMode] = useState(false);
   const [draftAmount, setDraftAmount] = useState("");
-  const [draftDueDay, setDraftDueDay] = useState("5");
+  const [draftDueDay, setDraftDueDay] = useState("");
+  const [showOptionalDueDay, setShowOptionalDueDay] = useState(false);
   const [draftNature, setDraftNature] = useState("need");
   const [draftCustomName, setDraftCustomName] = useState("");
   const [savingSurvey, setSavingSurvey] = useState(false);
@@ -179,11 +203,21 @@ export default function VirtualDeductionsSection({
     };
   }, [token, userId, transactions.length]);
 
-  const currentDayVN = useMemo(() => {
+  useEffect(() => {
+    if (autoOpenSurvey) {
+      openSurvey();
+      onAutoOpenHandled?.();
+    }
+  }, [autoOpenSurvey]);
+
+  const { currentDayVN, daysInMonthVN } = useMemo(() => {
     const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" })
       .format(new Date())
       .split("-");
-    return Number(parts[2]) || 1;
+    const y = Number(parts[0]) || new Date().getFullYear();
+    const m = Number(parts[1]) || new Date().getMonth() + 1;
+    const d = Number(parts[2]) || 1;
+    return { currentDayVN: d, daysInMonthVN: new Date(y, m, 0).getDate() };
   }, []);
 
   const reservedTotal = safeToSpend?.virtualReserved || 0;
@@ -203,13 +237,16 @@ export default function VirtualDeductionsSection({
     setCustomMode(false);
     setActiveChipId(chip.id);
     const existing = selectedChips.find((c) => c.id === chip.id);
+    const hasFixedDueDay = FIXED_DUE_DAY_CHIP_IDS.has(chip.id);
     if (existing) {
       setDraftAmount(formatThousands(existing.expected_amount));
-      setDraftDueDay(String(existing.due_day));
+      setDraftDueDay(existing.due_day !== null && existing.due_day !== undefined ? String(existing.due_day) : "");
+      setShowOptionalDueDay(hasFixedDueDay || (existing.due_day !== null && existing.due_day !== undefined));
       setDraftNature(existing.nature);
     } else {
       setDraftAmount("");
-      setDraftDueDay("5");
+      setDraftDueDay("");
+      setShowOptionalDueDay(hasFixedDueDay);
       setDraftNature(chip.defaultNature || "need");
     }
   }
@@ -220,7 +257,7 @@ export default function VirtualDeductionsSection({
       onToast?.({ message: "Vui lòng nhập số tiền dự kiến hợp lệ.", type: "error" });
       return;
     }
-    const dueDay = Math.min(31, Math.max(1, Number(draftDueDay) || 1));
+    const dueDay = parseOptionalDueDay(draftDueDay);
 
     if (customMode) {
       const cleanName = draftCustomName.trim();
@@ -351,7 +388,7 @@ export default function VirtualDeductionsSection({
     try {
       const res = await virtualDeductionsApi.update(token, editingItem.id, {
         expected_amount: amt,
-        due_day: Math.min(31, Math.max(1, Number(editDueDay) || 1)),
+        due_day: parseOptionalDueDay(editDueDay),
         nature: editNature,
       });
       setVirtualDeductions((prev) =>
@@ -622,8 +659,10 @@ export default function VirtualDeductionsSection({
         <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 10 }}>
           {virtualDeductions.map((item) => {
             const isPaid = item.status === "paid";
-            const daysDiff = item.due_day - currentDayVN;
-            const isDueSoon = !isPaid && daysDiff >= 0 && daysDiff <= 3;
+            const hasDueDay = item.due_day !== null && item.due_day !== undefined;
+            const daysDiff = hasDueDay ? item.due_day - currentDayVN : null;
+            const isDueSoon = !isPaid && hasDueDay && daysDiff >= 0 && daysDiff <= 3;
+            const isEndOfMonthReminder = !isPaid && !hasDueDay && currentDayVN >= daysInMonthVN - 2;
             const natMeta = NATURE_LABELS[item.nature] || NATURE_LABELS.need;
             const refund = isPaid && item.paid_amount !== null
               ? Math.max(0, item.expected_amount - item.paid_amount)
@@ -661,7 +700,11 @@ export default function VirtualDeductionsSection({
                     </div>
 
                     <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 4, fontSize: 11, color: T.inkSoft, flexWrap: "wrap" }}>
-                      <span>Ngày {String(item.due_day).padStart(2, "0")} hàng tháng</span>
+                      <span>
+                        {hasDueDay
+                          ? `Ngày ${String(item.due_day).padStart(2, "0")} hàng tháng`
+                          : "Dự phòng trong tháng"}
+                      </span>
                       {isPaid ? (
                         <span style={{ color: T.teal, fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 3 }}>
                           <CheckCircle2 size={12} /> Đã thanh toán
@@ -670,6 +713,10 @@ export default function VirtualDeductionsSection({
                       ) : isDueSoon ? (
                         <span style={{ color: "#B45309", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 3 }}>
                           <Clock size={12} /> Sắp đến hạn
+                        </span>
+                      ) : isEndOfMonthReminder ? (
+                        <span style={{ color: "#B45309", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: 3 }}>
+                          <Clock size={12} /> Sắp hết tháng, nhớ đối chiếu nhé
                         </span>
                       ) : (
                         <span style={{ color: T.goldDark, fontWeight: 600 }}>Đang giữ chỗ</span>
@@ -698,7 +745,7 @@ export default function VirtualDeductionsSection({
                         onClick={() => {
                           setEditingItem(item);
                           setEditAmount(formatThousands(item.expected_amount));
-                          setEditDueDay(String(item.due_day));
+                          setEditDueDay(item.due_day !== null && item.due_day !== undefined ? String(item.due_day) : "");
                           setEditNature(item.nature || "need");
                         }}
                         title="Sửa"
@@ -1119,7 +1166,8 @@ export default function VirtualDeductionsSection({
                               setCustomMode(true);
                               setDraftCustomName("");
                               setDraftAmount("");
-                              setDraftDueDay("5");
+                              setDraftDueDay("");
+                              setShowOptionalDueDay(false);
                               setDraftNature("need");
                             }}
                             style={{
@@ -1160,7 +1208,33 @@ export default function VirtualDeductionsSection({
                                 style={{ padding: "8px 10px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
                               />
                             )}
-                            <div style={{ display: "grid", gridTemplateColumns: "1fr 90px", gap: 8 }}>
+                            {showOptionalDueDay ? (
+                              <div style={{ display: "grid", gridTemplateColumns: "1fr 110px", gap: 8 }}>
+                                <div>
+                                  <div style={{ fontSize: 10.5, color: T.inkSoft, marginBottom: 3 }}>Số tiền dự kiến (đ)</div>
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    placeholder="vd: 1.500.000"
+                                    value={draftAmount}
+                                    onChange={(e) => handleNumericChange(e, setDraftAmount)}
+                                    style={{ width: "100%", padding: "8px 9px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
+                                  />
+                                </div>
+                                <div>
+                                  <div style={{ fontSize: 10.5, color: T.inkSoft, marginBottom: 3 }}>Ngày đóng (tùy chọn)</div>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={31}
+                                    placeholder="Không bắt buộc"
+                                    value={draftDueDay}
+                                    onChange={(e) => setDraftDueDay(e.target.value)}
+                                    style={{ width: "100%", padding: "8px 9px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12 }}
+                                  />
+                                </div>
+                              </div>
+                            ) : (
                               <div>
                                 <div style={{ fontSize: 10.5, color: T.inkSoft, marginBottom: 3 }}>Số tiền dự kiến (đ)</div>
                                 <input
@@ -1171,19 +1245,24 @@ export default function VirtualDeductionsSection({
                                   onChange={(e) => handleNumericChange(e, setDraftAmount)}
                                   style={{ width: "100%", padding: "8px 9px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
                                 />
+                                <button
+                                  type="button"
+                                  onClick={() => setShowOptionalDueDay(true)}
+                                  style={{
+                                    marginTop: 5,
+                                    background: "none",
+                                    border: "none",
+                                    padding: 0,
+                                    fontSize: 11,
+                                    fontWeight: 600,
+                                    color: T.teal,
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  + Thêm ngày dự kiến (nếu có)
+                                </button>
                               </div>
-                              <div>
-                                <div style={{ fontSize: 10.5, color: T.inkSoft, marginBottom: 3 }}>Ngày đóng</div>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={31}
-                                  value={draftDueDay}
-                                  onChange={(e) => setDraftDueDay(e.target.value)}
-                                  style={{ width: "100%", padding: "8px 9px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
-                                />
-                              </div>
-                            </div>
+                            )}
 
                             <div>
                               <div style={{ fontSize: 10.5, color: T.inkSoft, marginBottom: 4 }}>Loại khoản</div>
@@ -1320,7 +1399,7 @@ export default function VirtualDeductionsSection({
                                 <div style={{ minWidth: 0 }}>
                                   <div style={{ fontWeight: 600, color: T.ink }}>{c.name}</div>
                                   <div style={{ fontSize: 10.5, color: T.inkSoft }}>
-                                    Ngày {c.due_day} · {nat.label}
+                                    {c.due_day !== null && c.due_day !== undefined ? `Ngày ${c.due_day}` : "Dự phòng trong tháng"} · {nat.label}
                                   </div>
                                 </div>
                                 <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
@@ -1346,7 +1425,8 @@ export default function VirtualDeductionsSection({
                           setCustomMode(true);
                           setDraftCustomName("");
                           setDraftAmount("");
-                          setDraftDueDay("5");
+                          setDraftDueDay("");
+                          setShowOptionalDueDay(false);
                           setDraftNature("need");
                         }}
                         style={{
@@ -1383,24 +1463,54 @@ export default function VirtualDeductionsSection({
                             onChange={(e) => setDraftCustomName(e.target.value)}
                             style={{ padding: "8px 10px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
                           />
-                          <div style={{ display: "grid", gridTemplateColumns: "1fr 90px", gap: 8 }}>
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              placeholder="Số tiền dự kiến"
-                              value={draftAmount}
-                              onChange={(e) => handleNumericChange(e, setDraftAmount)}
-                              style={{ width: "100%", padding: "8px 9px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
-                            />
-                            <input
-                              type="number"
-                              min={1}
-                              max={31}
-                              value={draftDueDay}
-                              onChange={(e) => setDraftDueDay(e.target.value)}
-                              style={{ width: "100%", padding: "8px 9px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
-                            />
-                          </div>
+                          {showOptionalDueDay ? (
+                            <div style={{ display: "grid", gridTemplateColumns: "1fr 110px", gap: 8 }}>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                placeholder="Số tiền dự kiến"
+                                value={draftAmount}
+                                onChange={(e) => handleNumericChange(e, setDraftAmount)}
+                                style={{ width: "100%", padding: "8px 9px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
+                              />
+                              <input
+                                type="number"
+                                min={1}
+                                max={31}
+                                placeholder="Không bắt buộc"
+                                value={draftDueDay}
+                                onChange={(e) => setDraftDueDay(e.target.value)}
+                                style={{ width: "100%", padding: "8px 9px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12 }}
+                              />
+                            </div>
+                          ) : (
+                            <div>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                placeholder="Số tiền dự kiến (đ)"
+                                value={draftAmount}
+                                onChange={(e) => handleNumericChange(e, setDraftAmount)}
+                                style={{ width: "100%", padding: "8px 9px", borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12.5 }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowOptionalDueDay(true)}
+                                style={{
+                                  marginTop: 5,
+                                  background: "none",
+                                  border: "none",
+                                  padding: 0,
+                                  fontSize: 11,
+                                  fontWeight: 600,
+                                  color: T.teal,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                + Thêm ngày dự kiến (nếu có)
+                              </button>
+                            </div>
+                          )}
                           <div style={{ display: "flex", gap: 6 }}>
                             {["need", "want", "saving"].map((nat) => (
                               <button
@@ -1620,7 +1730,7 @@ export default function VirtualDeductionsSection({
             <div style={{ fontSize: 14.5, fontWeight: 700, color: T.tealDark, marginBottom: 10 }}>
               Chỉnh sửa: {editingItem.name}
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 85px", gap: 8, marginBottom: 10 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 115px", gap: 8, marginBottom: 10 }}>
               <input
                 type="text"
                 inputMode="numeric"
@@ -1632,9 +1742,10 @@ export default function VirtualDeductionsSection({
                 type="number"
                 min={1}
                 max={31}
+                placeholder="Không bắt buộc"
                 value={editDueDay}
                 onChange={(e) => setEditDueDay(e.target.value)}
-                style={{ padding: "8px 10px", borderRadius: 8, border: `1px solid ${T.border}`, background: T.card }}
+                style={{ padding: "8px 10px", borderRadius: 8, border: `1px solid ${T.border}`, background: T.card, fontSize: 12 }}
               />
             </div>
             <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>

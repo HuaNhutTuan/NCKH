@@ -2,6 +2,7 @@ import { remindersApi } from "../api";
 
 const SENT_STORAGE_KEY = "edufin_sent_reminders_v1";
 const RECOVERY_TRACK_KEY = "edufin_recovery_track_v1";
+const FIRST_USED_KEY = "edufin_first_used_date_v1";
 
 const NOTIFICATION_COPY = {
   morning: {
@@ -164,11 +165,49 @@ function setRecoveryTrack(data) {
   } catch {}
 }
 
+function getOrInitFirstUsedDate(reminderState, todayVN) {
+  const fromDb = reminderState?.tapering?.first_used_date || reminderState?.settings?.first_used_date;
+  if (fromDb) return String(fromDb).slice(0, 10);
+  try {
+    const stored = localStorage.getItem(FIRST_USED_KEY);
+    if (stored) return stored;
+    localStorage.setItem(FIRST_USED_KEY, todayVN);
+    return todayVN;
+  } catch {
+    return todayVN;
+  }
+}
+
+function diffDaysYMD(fromStr, toStr) {
+  const [y1, m1, d1] = String(fromStr || "").slice(0, 10).split("-").map(Number);
+  const [y2, m2, d2] = String(toStr || "").slice(0, 10).split("-").map(Number);
+  if (!y1 || !m1 || !d1 || !y2 || !m2 || !d2) return 1;
+  return Math.max(1, Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000) + 1);
+}
+
+function computeClientStreak(transactions = [], todayVN) {
+  const dateSet = new Set(
+    transactions.map((t) => String(t.logged_date || t.transaction_date || t.date || "").slice(0, 10))
+  );
+  let streak = 0;
+  let offset = dateSet.has(todayVN) ? 0 : -1;
+  while (streak < 35) {
+    const d = getVNDateStr(offset);
+    if (dateSet.has(d)) {
+      streak += 1;
+      offset -= 1;
+    } else {
+      break;
+    }
+  }
+  return streak;
+}
+
 /**
- * Đánh giá trạng thái nhắc nhở thông minh:
- * - Nếu hôm qua đã ghi >= 1 giao dịch HOẶC hôm nay đã ghi >= 1 giao dịch -> Ngủ đông (hủy mọi mốc).
- * - Nếu hôm qua == 0 giao dịch và hôm nay == 0 giao dịch -> Kích hoạt Recovery Mode.
- * - Nếu bỏ qua 3 ngày liên tiếp -> chỉ giữ mốc tối.
+ * Đánh giá trạng thái nhắc nhở thông minh theo 3 giai đoạn Adaptive Tapering:
+ * - Giai đoạn 1 (Ngày 1-3): Chủ động nhắc 2-3 mốc/ngày; tự hủy nếu hôm nay >= 2 giao dịch hoặc đã ghi sau 18:00.
+ * - Giai đoạn 2 (Ngày 4-7): Tối đa 1 lần/ngày vào buổi tối; chỉ nhắc nếu hôm nay chưa ghi giao dịch nào.
+ * - Giai đoạn 3 (Ngày 8+ hoặc streak >= 7): Ngủ đông thông minh (chỉ nhắc khi hôm qua == 0 và hôm nay == 0).
  */
 export async function evaluateAndScheduleReminders({ token, transactions = [], reminderState }) {
   if (!token || !reminderState?.settings) {
@@ -181,39 +220,65 @@ export async function evaluateAndScheduleReminders({ token, transactions = [], r
   const yesterdayVN = getVNDateStr(-1);
 
   const yesterdayTxCount = transactions.filter((t) => String(t.date || "").slice(0, 10) === yesterdayVN).length;
-  const todayTxCount = transactions.filter((t) => String(t.date || "").slice(0, 10) === todayVN).length;
+  const todayTxs = transactions.filter((t) => String(t.date || "").slice(0, 10) === todayVN);
+  const todayTxCount = todayTxs.length;
 
-  // Kiểm tra xem ngày Recovery trước đó có bị bỏ qua trọn ngày không
+  const firstUsed = getOrInitFirstUsedDate(reminderState, todayVN);
+  const daysSinceStart = reminderState?.tapering?.days_since_start || diffDaysYMD(firstUsed, todayVN);
+  const currentStreak = reminderState?.tapering?.current_streak ?? computeClientStreak(transactions, todayVN);
+  const hasTxAfter18Today = Boolean(reminderState?.tapering?.has_tx_after_18_today) ||
+    todayTxs.some((t) => {
+      if (!t.created_at) return false;
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Ho_Chi_Minh",
+        hour: "2-digit",
+        hour12: false,
+      }).formatToParts(new Date(t.created_at));
+      const h = Number(parts.find((p) => p.type === "hour")?.value || 0);
+      return h >= 18;
+    });
+
+  let taperingStage = 3;
+  if (daysSinceStart <= 3 && currentStreak < 7) taperingStage = 1;
+  else if (daysSinceStart <= 7 && currentStreak < 7) taperingStage = 2;
+
+  // Kiểm tra xem ngày Recovery trước đó có bị bỏ qua trọn ngày không (chỉ áp dụng Stage 3)
   const prevTrack = getRecoveryTrack();
   if (prevTrack && prevTrack.date && prevTrack.date < todayVN && prevTrack.hadZeroYesterday && !prevTrack.interacted) {
     const hadTxOnPrevDay = transactions.some((t) => String(t.date || "").slice(0, 10) === prevTrack.date);
-    if (!hadTxOnPrevDay) {
+    if (!hadTxOnPrevDay && taperingStage === 3) {
       remindersApi.reportInteraction(token, "ignored_day").catch(() => {});
     }
     setRecoveryTrack(null);
   }
 
-  // Trạng thái Ngủ đông (Idle) hoặc Auto-Stop khi đã có giao dịch hôm nay
-  if (yesterdayTxCount > 0 || todayTxCount > 0) {
+  // Điều kiện dừng / Ngủ đông theo từng giai đoạn
+  const shouldStopToday =
+    (taperingStage === 1 && (todayTxCount >= 2 || hasTxAfter18Today)) ||
+    (taperingStage === 2 && todayTxCount >= 1) ||
+    (taperingStage === 3 && (yesterdayTxCount > 0 || todayTxCount > 0));
+
+  if (shouldStopToday) {
     await cancelAllReminders();
     if (todayTxCount > 0) {
       setRecoveryTrack({ date: todayVN, hadZeroYesterday: yesterdayTxCount === 0, interacted: true });
     }
-    return { mode: "idle", yesterdayTxCount, todayTxCount };
+    return { mode: "idle", taperingStage, daysSinceStart, yesterdayTxCount, todayTxCount };
   }
 
   // Chưa bật thông báo hoặc chưa cấp quyền trình duyệt
   if (!settings.enabled || typeof Notification === "undefined" || Notification.permission !== "granted") {
     await cancelAllReminders();
-    return { mode: "disabled", yesterdayTxCount, todayTxCount };
+    return { mode: "disabled", taperingStage, daysSinceStart, yesterdayTxCount, todayTxCount };
   }
 
-  // Recovery Mode được kích hoạt!
-  setRecoveryTrack({ date: todayVN, hadZeroYesterday: true, interacted: false });
+  if (taperingStage === 3) {
+    setRecoveryTrack({ date: todayVN, hadZeroYesterday: true, interacted: false });
+  }
 
   const { totalMinutes, seconds } = getVNNowMinutes();
   const consecutiveIgnored = Number(settings.consecutive_ignored_days) || 0;
-  const eveningOnlyMode = consecutiveIgnored >= 3;
+  const eveningOnlyMode = taperingStage === 2 || (taperingStage === 3 && consecutiveIgnored >= 3);
 
   const candidateSlots = eveningOnlyMode
     ? [{ slot: "evening", enabled: true, time: settings.evening_time || "19:45" }]

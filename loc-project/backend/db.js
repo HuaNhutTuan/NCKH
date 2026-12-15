@@ -173,7 +173,7 @@ async function initDB() {
         name VARCHAR(120) NOT NULL,
         category VARCHAR(50) DEFAULT 'housing',
         expected_amount DECIMAL(14,2) NOT NULL,
-        due_day INT NOT NULL DEFAULT 1,
+        due_day INT NULL DEFAULT NULL,
         nature VARCHAR(20) DEFAULT 'need',
         housing_context VARCHAR(30) DEFAULT NULL,
         is_recurring TINYINT(1) DEFAULT 1,

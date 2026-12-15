@@ -304,13 +304,14 @@ export function syncDerivedSignals(currentProfile, sources = {}) {
   else if (overallPct >= 75) currentBudgetTier = "75";
 
   const exceededCats = (budgetThresholds?.categories || [])
-    .filter((c) => Number(c.usagePercent) >= 90)
-    .map((c) => c.label || c.catId)
+    .filter((c) => Number(c.usagePercent) >= 75)
+    .map((c) => `${c.name || c.catId} (${Math.round(c.usagePercent)}%)`)
     .slice(0, 4);
 
   // 5. Ngân sách & Hũ tiết kiệm
   const activeMethodId = budgetPlan?.method || "method2_60_10_5_5_20";
   const activeBudgetMethod = BUDGET_METHOD_SHORT[activeMethodId] || activeMethodId;
+  const cappedCount = Object.values(budgetPlan?.category_caps || {}).filter((v) => Number(v) > 0).length;
   const priorityWishlist = Array.isArray(budgetPlan?.priority_items)
     ? budgetPlan.priority_items
         .filter((it) => !it.done && it.name)
@@ -334,7 +335,8 @@ export function syncDerivedSignals(currentProfile, sources = {}) {
     on_time_bill_rate: onTimeBillRate,
     current_budget_tier: currentBudgetTier,
     frequently_exceeded_categories: exceededCats,
-    active_budget_method: activeMethodMethod,
+    active_budget_method: activeBudgetMethod,
+    capped_categories_count: cappedCount,
     priority_wishlist: priorityWishlist,
     savings_jar_balance: savingsJarBalance,
   };

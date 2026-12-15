@@ -21,7 +21,7 @@ function formatDeduction(row) {
     name: row.name,
     category: row.category || "housing",
     expected_amount: Number(row.expected_amount) || 0,
-    due_day: Number(row.due_day) || 1,
+    due_day: row.due_day !== null && row.due_day !== undefined ? Number(row.due_day) : null,
     nature: row.nature || "need",
     housing_context: row.housing_context || null,
     is_recurring: Boolean(row.is_recurring),
@@ -31,6 +31,24 @@ function formatDeduction(row) {
     paid_at: row.paid_at || null,
     tx_id: row.tx_id || null,
   };
+}
+
+let vdSchemaMigrated = false;
+async function ensureNullableDueDay() {
+  if (vdSchemaMigrated) return;
+  try {
+    await pool.query("ALTER TABLE virtual_deductions MODIFY COLUMN due_day INT NULL DEFAULT NULL");
+    vdSchemaMigrated = true;
+  } catch {
+    vdSchemaMigrated = true;
+  }
+}
+
+function parseOptionalDueDay(val) {
+  if (val === null || val === undefined || val === "") return null;
+  const num = Number(val);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return Math.min(31, Math.max(1, Math.round(num)));
 }
 
 // Rule-based fallback khi chưa có GEMINI_API_KEY hoặc API tạm lỗi
@@ -77,6 +95,7 @@ function fallbackDetectRecurring(candidates = []) {
 // GET /api/virtual-deductions — Lấy danh sách Khấu trừ ảo & tự động gia hạn chu kỳ tháng mới
 router.get("/", async (req, res) => {
   try {
+    await ensureNullableDueDay();
     const currentMonth = getCurrentMonthVN();
 
     // Tự động khởi tạo lại trạng thái 'reserved' cho các khoản lặp lại khi sang tháng mới
@@ -122,6 +141,7 @@ router.get("/", async (req, res) => {
 // POST /api/virtual-deductions — Thêm 1 hoặc nhiều khoản Khấu trừ ảo (từ khảo sát hoặc thêm tay)
 router.post("/", async (req, res) => {
   try {
+    await ensureNullableDueDay();
     const currentMonth = getCurrentMonthVN();
     const items = Array.isArray(req.body.items) ? req.body.items : [req.body];
     const created = [];
@@ -129,7 +149,7 @@ router.post("/", async (req, res) => {
     for (const item of items) {
       const name = String(item.name || "").trim().slice(0, 120);
       const expectedAmount = Number(item.expected_amount);
-      const dueDay = Math.min(31, Math.max(1, Number(item.due_day) || 1));
+      const dueDay = parseOptionalDueDay(item.due_day);
       const nature = ["need", "want", "saving"].includes(item.nature) ? item.nature : "need";
       const category = String(item.category || "housing").slice(0, 50);
       const housingContext = item.housing_context ? String(item.housing_context).slice(0, 30) : null;
@@ -176,7 +196,7 @@ router.put("/:id", async (req, res) => {
     const cur = existing[0];
     const name = req.body.name !== undefined ? String(req.body.name).trim().slice(0, 120) : cur.name;
     const expectedAmount = req.body.expected_amount !== undefined ? Number(req.body.expected_amount) : Number(cur.expected_amount);
-    const dueDay = req.body.due_day !== undefined ? Math.min(31, Math.max(1, Number(req.body.due_day) || 1)) : cur.due_day;
+    const dueDay = req.body.due_day !== undefined ? parseOptionalDueDay(req.body.due_day) : cur.due_day;
     const nature = ["need", "want", "saving"].includes(req.body.nature) ? req.body.nature : cur.nature;
     const category = req.body.category ? String(req.body.category).slice(0, 50) : cur.category;
 

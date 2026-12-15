@@ -29,10 +29,14 @@ async function ensureReminderTables() {
         tx_count_since_analysis INT DEFAULT 0,
         consecutive_ignored_days INT DEFAULT 0,
         last_recovery_date DATE DEFAULT NULL,
+        first_used_date DATE DEFAULT NULL,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       ) ENGINE=InnoDB;
     `);
+    try {
+      await pool.query("ALTER TABLE user_reminder_settings ADD COLUMN first_used_date DATE DEFAULT NULL");
+    } catch { /* Đã có cột */ }
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS tx_time_logs (
@@ -106,9 +110,10 @@ async function getOrCreateSettings(userId) {
   );
 
   if (rows.length === 0) {
+    const todayVN = getVNDateStr(0);
     await pool.query(
-      "INSERT IGNORE INTO user_reminder_settings (user_id) VALUES (?)",
-      [userId]
+      "INSERT IGNORE INTO user_reminder_settings (user_id, first_used_date) VALUES (?, ?)",
+      [userId, todayVN]
     );
     return {
       user_id: userId,
@@ -119,10 +124,22 @@ async function getOrCreateSettings(userId) {
       tx_count_since_analysis: 0,
       consecutive_ignored_days: 0,
       last_recovery_date: null,
+      first_used_date: todayVN,
     };
   }
 
   const r = rows[0];
+  let firstUsedDate = r.first_used_date
+    ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(r.first_used_date))
+    : null;
+  if (!firstUsedDate) {
+    firstUsedDate = getVNDateStr(0);
+    await pool.query(
+      "UPDATE user_reminder_settings SET first_used_date = ? WHERE user_id = ? AND first_used_date IS NULL",
+      [firstUsedDate, userId]
+    ).catch(() => {});
+  }
+
   return {
     user_id: userId,
     enabled: Boolean(r.enabled),
@@ -139,6 +156,7 @@ async function getOrCreateSettings(userId) {
     last_recovery_date: r.last_recovery_date
       ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(r.last_recovery_date))
       : null,
+    first_used_date: firstUsedDate,
   };
 }
 
@@ -416,11 +434,79 @@ async function getReminderStatus(userId) {
 
   const yesterdayTxCount = Number(rows[0]?.yesterday_count) || 0;
   const todayTxCount = Number(rows[0]?.today_count) || 0;
-  const recoveryModeActive = yesterdayTxCount === 0 && todayTxCount === 0;
-  const eveningOnlyMode = settings.consecutive_ignored_days >= 3;
+
+  // Tính days_since_start (Ngày 1, 2, 3...) và streak hiện tại để xác định giai đoạn giảm tần suất
+  const firstUsed = settings.first_used_date || todayVN;
+  const [y1, m1, d1] = firstUsed.split("-").map(Number);
+  const [y2, m2, d2] = todayVN.split("-").map(Number);
+  const daysSinceStart = Math.max(
+    1,
+    Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000) + 1
+  );
+
+  const [dateRows] = await pool.query(
+    `SELECT DISTINCT COALESCE(logged_date, DATE(CONVERT_TZ(created_at, '+00:00', '+07:00')), tx_date) AS d
+     FROM transactions
+     WHERE user_id = ?
+     ORDER BY d DESC
+     LIMIT 35`,
+    [userId]
+  );
+  const loggedDateSet = new Set(
+    dateRows.map((row) =>
+      row.d instanceof Date
+        ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(row.d)
+        : String(row.d || "").slice(0, 10)
+    )
+  );
+  let currentStreak = 0;
+  let offset = loggedDateSet.has(todayVN) ? 0 : -1;
+  while (currentStreak < 35) {
+    const checkDate = getVNDateStr(offset);
+    if (loggedDateSet.has(checkDate)) {
+      currentStreak += 1;
+      offset -= 1;
+    } else {
+      break;
+    }
+  }
+
+  // Kiểm tra đã ghi giao dịch sau 18:00 hôm nay chưa (cho Stage 1 anti-annoyance)
+  const [after18Rows] = await pool.query(
+    `SELECT COUNT(*) AS cnt FROM tx_time_logs
+     WHERE user_id = ? AND tx_date = ? AND transaction_time >= '18:00'`,
+    [userId, todayVN]
+  );
+  const hasTxAfter18Today = Number(after18Rows[0]?.cnt || 0) > 0;
+
+  let taperingStage = 3;
+  let taperingLabel = "Chế độ thông minh · Chỉ nhắc khi bạn quên ghi";
+  if (daysSinceStart <= 3 && currentStreak < 7) {
+    taperingStage = 1;
+    taperingLabel = `Giai đoạn tập thói quen (Ngày ${daysSinceStart}/7) · Sẽ tự động giảm tần suất`;
+  } else if (daysSinceStart <= 7 && currentStreak < 7) {
+    taperingStage = 2;
+    taperingLabel = `Giai đoạn củng cố (Ngày ${daysSinceStart}/7) · Tối đa 1 lần buổi tối`;
+  }
+
+  const recoveryModeActive =
+    taperingStage === 1
+      ? todayTxCount < 2 && !hasTxAfter18Today
+      : taperingStage === 2
+      ? todayTxCount === 0
+      : yesterdayTxCount === 0 && todayTxCount === 0;
+  const eveningOnlyMode = taperingStage === 2 || (taperingStage === 3 && settings.consecutive_ignored_days >= 3);
 
   return {
     settings,
+    tapering: {
+      stage: taperingStage,
+      days_since_start: daysSinceStart,
+      current_streak: currentStreak,
+      first_used_date: firstUsed,
+      has_tx_after_18_today: hasTxAfter18Today,
+      label: taperingLabel,
+    },
     activity: {
       today_vn: todayVN,
       yesterday_vn: yesterdayVN,

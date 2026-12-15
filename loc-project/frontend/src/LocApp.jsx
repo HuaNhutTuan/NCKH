@@ -30,7 +30,7 @@ import VirtualDeductionsSection from "./components/budget/VirtualDeductionsSecti
 import FlexibleBudgetPlanner from "./components/budget/FlexibleBudgetPlanner";
 import SavingsJarCard from "./components/budget/SavingsJarCard";
 import SavingsGoalsSection from "./components/budget/SavingsGoalsSection";
-import { getSavingsPercent } from "./utils/budgetMethods";
+import { getSavingsPercent, getDefaultAllocations } from "./utils/budgetMethods";
 import {
   isMondayInVN,
   getLastCompletedWeekId,
@@ -245,6 +245,7 @@ export default function LocApp() {
   };
   const [editingTx, setEditingTx] = useState(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const [autoOpenVirtualSurvey, setAutoOpenVirtualSurvey] = useState(false);
   const [weeklyReportRecords, setWeeklyReportRecords] = useState({});
   const [virtualDeductions, setVirtualDeductions] = useState([]);
   const [recurringAiState, setRecurringAiState] = useState(null);
@@ -335,8 +336,17 @@ export default function LocApp() {
           setAiUserProfile(savedLocal);
         }
 
-        // Tự động mở Onboarding nếu người dùng mới chưa có giao dịch nào
-        if (loadedTxs.length === 0 && (!settingsData?.settings || settingsData.settings.payday_day === 1)) {
+        // Kiểm tra cờ has_completed_initial_setup từ DB và localStorage
+        const localSetupDone = (() => {
+          try {
+            return localStorage.getItem(`edufin_initial_setup_done_${user?.id || "anon"}`) === "true";
+          } catch {
+            return false;
+          }
+        })();
+        const dbSetupDone = Boolean(settingsData?.settings?.has_completed_initial_setup);
+        const totalBudgetVal = Number(planData?.budget_plan?.total_budget) || 0;
+        if (!localSetupDone && !dbSetupDone && totalBudgetVal <= 0) {
           setShowOnboarding(true);
         }
       })
@@ -533,10 +543,11 @@ export default function LocApp() {
       computeBudgetThresholds({
         transactions,
         budgets,
+        budgetPlan,
         safeToSpend,
         catMetaFn: catMeta,
       }),
-    [transactions, budgets, safeToSpend]
+    [transactions, budgets, budgetPlan, safeToSpend]
   );
 
   useEffect(() => {
@@ -690,35 +701,80 @@ export default function LocApp() {
     }
   }
 
+  function markInitialSetupCompleted(paydayDay = 1) {
+    try {
+      localStorage.setItem(`edufin_initial_setup_done_${user?.id || "anon"}`, "true");
+    } catch {}
+    setUserSettings((prev) => ({ ...prev, payday_day: paydayDay, has_completed_initial_setup: true }));
+    settingsApi.update(token, {
+      payday_day: paydayDay,
+      emergency_reserve: 0,
+      has_completed_initial_setup: true,
+    }).catch(() => {});
+  }
+
+  function handleOnboardingSkip() {
+    setShowOnboarding(false);
+    markInitialSetupCompleted(userSettings?.payday_day || 1);
+  }
+
   async function handleOnboardingComplete({
-    initialBalance,
+    totalBudget,
     payday_day,
-    living_situation,
-    monthly_income_estimate,
-    financial_goal,
+    method = "method3_need_want_save",
+    enableHabitReminder = true,
+    openVirtualSurvey = false,
   }) {
     setShowOnboarding(false);
+    markInitialSetupCompleted(payday_day);
     try {
-      await settingsApi.update(token, { payday_day, emergency_reserve: 0 });
-      setUserSettings({ payday_day });
-      if (living_situation || monthly_income_estimate > 0 || financial_goal) {
-        await personalizationApi.updateProfile(token, {
-          living_situation: living_situation || "",
-          monthly_income_estimate: monthly_income_estimate || 0,
-          financial_goal: financial_goal || "",
-        }).catch(() => {});
+      const planRes = await budgetPlanApi.savePlan(token, {
+        method,
+        total_budget: totalBudget,
+        allocations: getDefaultAllocations(method),
+        priority_items: budgetPlan?.priority_items || [],
+      });
+      if (planRes?.budget_plan) {
+        setBudgetPlan(planRes.budget_plan);
       }
-      if (initialBalance > 0) {
+
+      if (transactions.length === 0 && totalBudget > 0) {
         const { transaction } = await transactionsApi.create(token, {
           type: "income",
           category: "allowance",
-          amount: initialBalance,
-          note: "Số dư ví ban đầu",
+          amount: totalBudget,
+          note: "Ngân sách ban đầu tháng này",
           date: todayStr(),
+          transaction_date: todayStr(),
         });
-        setTransactions([{ ...transaction, cat: transaction.category, amount: Number(transaction.amount) }]);
+        setTransactions([{
+          ...transaction,
+          cat: transaction.category,
+          amount: Number(transaction.amount),
+          transaction_date: transaction.transaction_date || transaction.date,
+          logged_date: transaction.logged_date || getTodayVN(),
+        }]);
       }
-      setToast({ message: "Thiết lập thành công! Hãy theo dõi hạn mức mỗi ngày.", type: "success" });
+
+      if (enableHabitReminder) {
+        const perm = await requestNotificationPermission();
+        if (perm === "granted") {
+          const remRes = await remindersApi.updateSettings(token, { enabled: true }).catch(() => null);
+          if (remRes) setReminderState(remRes);
+        }
+      }
+
+      triggerProfileSync({
+        budgetPlan: planRes?.budget_plan || { ...budgetPlan, method, total_budget: totalBudget },
+      });
+
+      if (openVirtualSurvey) {
+        setPreviousTab(tab);
+        setTab("budget");
+        setAutoOpenVirtualSurvey(true);
+      }
+
+      setToast({ message: "Thiết lập thành công! Hạn mức ngày đã sẵn sàng.", type: "success" });
     } catch (err) {
       setToast({ message: "Lỗi lưu thiết lập: " + err.message, type: "error" });
     }
@@ -1422,6 +1478,8 @@ export default function LocApp() {
             {!dataLoading && tab === "budget" && (
               <div style={{ paddingBottom: 20 }}>
                 <BudgetTab
+                  autoOpenVirtualSurvey={autoOpenVirtualSurvey}
+                  onAutoOpenHandled={() => setAutoOpenVirtualSurvey(false)}
                   budgets={budgets}
                   onUpdateBudget={updateBudget}
                   byCat={stats.byCat}
@@ -1594,6 +1652,7 @@ export default function LocApp() {
           <SafeToSpendSettingsModal
             userSettings={userSettings}
             reminderSettings={reminderState?.settings}
+            taperingStatus={reminderState?.tapering}
             budgetAlertEnabled={budgetAlertEnabled}
             onToggleBudgetAlert={(nextVal) => {
               setBudgetAlertEnabledState(nextVal);
@@ -1607,7 +1666,7 @@ export default function LocApp() {
         {/* Onboarding wizard */}
         <OnboardingModal
           isOpen={showOnboarding}
-          onClose={() => setShowOnboarding(false)}
+          onSkip={handleOnboardingSkip}
           onComplete={handleOnboardingComplete}
         />
 
@@ -3122,6 +3181,8 @@ function TransactionsTab({
 
 // ---------------- Budget ----------------
 function BudgetTab({
+  autoOpenVirtualSurvey = false,
+  onAutoOpenHandled,
   budgets,
   onUpdateBudget,
   byCat,
@@ -3169,12 +3230,14 @@ function BudgetTab({
   return (
     <div>
       {/* Hũ tiết kiệm (Pay Yourself First) */}
-      <SavingsJarCard
-        savingsJar={savingsJar}
-        onDeposit={onDepositSavings}
-        onWithdraw={onWithdrawSavings}
-        onToast={onToast}
-      />
+      <div id="savings-jar-card">
+        <SavingsJarCard
+          savingsJar={savingsJar}
+          onDeposit={onDepositSavings}
+          onWithdraw={onWithdrawSavings}
+          onToast={onToast}
+        />
+      </div>
 
       {/* Quỹ mục tiêu (Ngắn hạn & Trung hạn) — ngăn con trong Hũ tiết kiệm */}
       <SavingsGoalsSection
@@ -3188,18 +3251,26 @@ function BudgetTab({
         onToast={onToast}
       />
 
-      {/* Khởi tạo ngân sách cá nhân linh hoạt (4 phương pháp) */}
+      {/* Khởi tạo ngân sách cá nhân linh hoạt (hợp nhất Nhóm cha -> Danh mục con) */}
       <FlexibleBudgetPlanner
         budgetPlan={budgetPlan}
         onSavePlan={onSaveBudgetPlan}
         transactions={transactions}
+        virtualDeductions={virtualDeductions}
+        savingsJar={savingsJar}
         priorityGoal={priorityGoal}
+        catMetaFn={catMeta}
         onTransferSurplusToJar={onDepositSavings}
+        onScrollToSavingsJar={() => {
+          document.getElementById("savings-jar-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }}
         onToast={onToast}
       />
 
       {/* Khu vực Khấu trừ ảo (Khoản cố định) & AI phát hiện khoản chi định kỳ */}
       <VirtualDeductionsSection
+        autoOpenSurvey={autoOpenVirtualSurvey}
+        onAutoOpenHandled={onAutoOpenHandled}
         token={token}
         userId={userId}
         transactions={transactions}
@@ -3280,81 +3351,12 @@ function BudgetTab({
             </div>
             <div style={{ fontSize: 11.5, color: "#7F1D1D", lineHeight: 1.45 }}>
               • Đóng băng toàn bộ chi <strong>Mong muốn</strong> (trà sữa, mua sắm, giải trí) đến hết kỳ ({safeToSpend?.nextPaydayStr}).<br />
-              • Hoặc bấm <strong>Sửa</strong> để điều chỉnh lại hạn mức danh mục bên dưới.
+              • Hoặc mở nhóm chi tiêu trong thẻ <strong>Ngân sách kỳ này</strong> phía trên để điều chỉnh lại trần danh mục.
             </div>
           </div>
         )}
 
         <SafeToSpendForm userSettings={userSettings} onUpdateSettings={onUpdateSettings} />
-      </div>
-
-      <div style={{ marginBottom: 4, fontSize: 16, fontWeight: 700, fontFamily: "'Space Grotesk',sans-serif" }}>Ngân sách theo danh mục</div>
-      <div style={{ fontSize: 12, color: T.inkSoft, marginBottom: 14 }}>Đặt giới hạn chi tiêu hàng tháng để kiểm soát tốt hơn.</div>
-
-      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-        {[...cats, ...others].map((c) => {
-          const spent = byCat[c.id] || 0;
-          const limit = budgets[c.id] || 0;
-          const pct = limit > 0 ? (spent / limit) * 100 : 0;
-          const overAmount = limit > 0 ? Math.max(0, spent - limit) : 0;
-          const catVisual = limit > 0 ? getThresholdVisual(pct, overAmount) : null;
-          return (
-            <div key={c.id} style={{ background: T.card, border: `1px solid ${catVisual && catVisual.tier >= 100 ? "rgba(220,38,38,0.45)" : T.border}`, borderRadius: 12, padding: "12px 14px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
-                <IconBadge Icon={c.Icon} color={c.color} size={30} />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                    <span style={{ fontSize: 13, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.label}</span>
-                    {catVisual && catVisual.tier >= 75 && (
-                      <span style={{
-                        fontSize: 9.5,
-                        fontWeight: 700,
-                        padding: "1px 6px",
-                        borderRadius: 6,
-                        background: catVisual.badgeBg,
-                        color: catVisual.badgeText,
-                      }}>
-                        {catVisual.label}
-                      </span>
-                    )}
-                  </div>
-                  <div style={{ fontSize: 11.5, color: catVisual && catVisual.tier >= 90 ? catVisual.badgeText : T.inkSoft, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {fmtVND(spent)} / {limit > 0 ? fmtVND(limit) : "chưa đặt"}
-                  </div>
-                </div>
-                {editing === c.id ? (
-                  <div style={{ display: "flex", gap: 4 }}>
-                    <input
-                      autoFocus
-                      type="text"
-                      inputMode="numeric"
-                      value={draft}
-                      onChange={(e) => handleNumericChange(e, (formatted) => setDraft(formatted))}
-                      style={{ width: 90, fontSize: 12, padding: "5px 6px", borderRadius: 6, border: `1px solid ${T.border}` }}
-                    />
-                    <button
-                      onClick={() => saveEdit(c.id)}
-                      className="btn-teal-sm"
-                      title="Lưu"
-                      style={{ background: T.teal, border: "none", borderRadius: 6, padding: "0 8px", color: "#fff", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}
-                    >
-                      <CheckCircle2 size={16} />
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    onClick={() => startEdit(c.id)}
-                    className="btn-edit"
-                    style={{ background: "none", border: `1px solid ${T.border}`, borderRadius: 6, padding: "4px 8px", fontSize: 11, cursor: "pointer", color: T.inkSoft }}
-                  >
-                    Sửa
-                  </button>
-                )}
-              </div>
-              {limit > 0 && <ProgressBar value={spent} max={limit} color={catVisual ? catVisual.color : c.color} />}
-            </div>
-          );
-        })}
       </div>
     </div>
   );
@@ -5616,7 +5618,7 @@ function SafeToSpendForm({ userSettings, onUpdateSettings }) {
 }
 
 // ── Cài đặt (Safe-to-Spend & Nhắc nhở ghi chép thông minh) ────────────────────
-function SafeToSpendSettingsModal({ userSettings, reminderSettings, budgetAlertEnabled = true, onToggleBudgetAlert, onClose, onSave }) {
+function SafeToSpendSettingsModal({ userSettings, reminderSettings, taperingStatus = null, budgetAlertEnabled = true, onToggleBudgetAlert, onClose, onSave }) {
   const [payday, setPayday] = useState(userSettings?.payday_day || 1);
 
   const [remEnabled, setRemEnabled] = useState(Boolean(reminderSettings?.enabled));
@@ -5689,12 +5691,17 @@ function SafeToSpendSettingsModal({ userSettings, reminderSettings, budgetAlertE
 
         {/* Mục tối giản: Nhắc nhở ghi chép thông minh */}
         <div style={{ borderTop: `1px dashed ${T.border}`, paddingTop: 12, marginBottom: 16 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4 }}>
             <Bell size={14} color={T.teal} />
             <span style={{ fontSize: 12.5, fontWeight: 700, color: T.tealDark }}>
               Nhắc nhở ghi chép khi bỏ lỡ
             </span>
           </div>
+          {taperingStatus?.label && (
+            <div style={{ fontSize: 11, color: T.teal, fontWeight: 600, marginBottom: 8 }}>
+              {taperingStatus.label}
+            </div>
+          )}
 
           <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12, color: T.ink, marginBottom: 8, cursor: "pointer" }}>
             <span>Thông báo cảnh báo ngưỡng ngân sách (75%, 90%, 100%)</span>

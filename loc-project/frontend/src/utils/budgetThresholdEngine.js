@@ -1,5 +1,6 @@
 // Multi-Tier Budget Threshold Engine (75% - 90% - 100%)
 // Đồng bộ với Khấu trừ ảo, Hạn mức ngày và chống spam Web Notification qua Service Worker
+import { computeMethodGroupBreakdown, normalizeCatId } from "./budgetMethods";
 
 const ALERTS_STORAGE_PREFIX = "edufin_budget_alerts_v1_";
 const ALERT_ENABLED_PREFIX = "edufin_budget_alert_enabled_v1_";
@@ -98,6 +99,7 @@ export function getThresholdVisual(usagePercent = 0, overAmount = 0, { onDarkCar
 export function computeBudgetThresholds({
   transactions = [],
   budgets = {},
+  budgetPlan = null,
   safeToSpend = null,
   catMetaFn = null,
 }) {
@@ -119,7 +121,7 @@ export function computeBudgetThresholds({
     if (!d.startsWith(monthPrefix)) return;
 
     const amt = Number(t.amount) || 0;
-    const cid = t.cat || t.category || "other";
+    const cid = normalizeCatId(t.cat || t.category || "other");
     byCat[cid] = (byCat[cid] || 0) + amt;
 
     if (!t.is_virtual_deduction) {
@@ -159,8 +161,9 @@ export function computeBudgetThresholds({
     visual: getThresholdVisual(overallUsagePct, overallOverAmount),
   };
 
-  // Danh mục có đặt hạn mức
-  const categoryScopes = Object.entries(budgets || {})
+  // Danh mục có đặt trần (hợp nhất từ budgetPlan.category_caps và budgets cũ)
+  const mergedCaps = { ...(budgets || {}), ...(budgetPlan?.category_caps || {}) };
+  const categoryScopes = Object.entries(mergedCaps)
     .filter(([, limit]) => Number(limit) > 0)
     .map(([catId, limitVal]) => {
       const limit = Number(limitVal);
@@ -183,11 +186,42 @@ export function computeBudgetThresholds({
       };
     });
 
+  // Nhóm cha theo phương pháp phân bổ (nếu total_budget > 0)
+  const groupScopes = [];
+  if (budgetPlan && Number(budgetPlan.total_budget) > 0) {
+    const groups = computeMethodGroupBreakdown({
+      method: budgetPlan.method,
+      totalBudget: budgetPlan.total_budget,
+      allocations: budgetPlan.allocations,
+      transactions,
+      categoryCaps: mergedCaps,
+    });
+    for (const g of groups) {
+      if (g.isSavingsGroup || g.limit <= 0) continue;
+      const usagePercent = (g.spent / g.limit) * 100;
+      const remaining = Math.max(0, g.limit - g.spent);
+      const overAmount = Math.max(0, g.spent - g.limit);
+      groupScopes.push({
+        scopeId: `group_${g.key}`,
+        groupKey: g.key,
+        name: `nhóm ${g.label}`,
+        spent: g.spent,
+        limit: g.limit,
+        remaining,
+        overAmount,
+        usagePercent,
+        daysRemaining,
+        visual: getThresholdVisual(usagePercent, overAmount),
+      });
+    }
+  }
+
   return {
     cycleId,
     overall: overallScope,
     categories: categoryScopes,
-    allScopes: [overallScope, ...categoryScopes],
+    groups: groupScopes,
+    allScopes: [overallScope, ...groupScopes, ...categoryScopes],
   };
 }
 

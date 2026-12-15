@@ -139,3 +139,167 @@ export function getSavingsPercent(budgetPlan) {
   if (isNaN(pct) || pct <= 0) return 20;
   return Math.min(100, Math.max(1, Math.round(pct)));
 }
+
+const CHARITY_KEYWORDS_RX = /từ thiện|quyên góp|ủng hộ|cộng đồng|thiện nguyện/i;
+
+export function normalizeCatId(raw) {
+  const c = String(raw || "other").trim();
+  return c === "education" ? "study" : c;
+}
+
+export function isCharityTx(tx) {
+  return CHARITY_KEYWORDS_RX.test(String(tx?.note || ""));
+}
+
+export const METHOD1_LIVING_CATS = ["food", "transport", "housing", "study", "health"];
+export const METHOD1_SHARE_CATS = ["entertainment", "shopping", "other"];
+export const METHOD2_ESSENTIAL_CATS = ["food", "transport", "housing", "study", "health"];
+export const METHOD2_HOBBY_CATS = ["entertainment", "shopping"];
+export const METHOD3_NEED_PRIORITY = ["food", "transport", "housing", "study", "health", "entertainment", "shopping", "other"];
+export const METHOD3_WANT_PRIORITY = ["entertainment", "shopping", "other", "food", "transport", "housing", "study", "health"];
+
+/**
+ * Tính toán phân bổ & chi tiêu thực tế theo mô hình Nhóm cha -> Danh mục con cho cả 3 phương pháp.
+ * Đảm bảo không tính trùng giao dịch giữa các nhóm.
+ */
+export function computeMethodGroupBreakdown({
+  method = "method2_60_10_5_5_20",
+  totalBudget = 0,
+  allocations = {},
+  transactions = [],
+  categoryCaps = {},
+  savingsJar = null,
+}) {
+  const def = getMethodDef(method);
+  const normAlloc = normalizeAllocations(method, allocations);
+  const nowVN = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date());
+  const monthPrefix = nowVN.slice(0, 7);
+
+  const byCat = {};
+  const needByCat = {};
+  const wantByCat = {};
+  let otherGiftSpent = 0;
+  let otherCharitySpent = 0;
+
+  for (const tx of transactions) {
+    if (tx.type !== "expense") continue;
+    if (tx.is_goal_disbursement) continue;
+    const d = String(tx.transaction_date || tx.date || "").slice(0, 10);
+    if (!d.startsWith(monthPrefix)) continue;
+
+    const amt = Number(tx.amount) || 0;
+    const cid = normalizeCatId(tx.cat || tx.category);
+    byCat[cid] = (byCat[cid] || 0) + amt;
+
+    if (cid === "other") {
+      if (isCharityTx(tx)) otherCharitySpent += amt;
+      else otherGiftSpent += amt;
+    }
+
+    const nat = tx.nature || (["entertainment", "shopping"].includes(cid) ? "want" : "need");
+    if (nat === "want") {
+      wantByCat[cid] = (wantByCat[cid] || 0) + amt;
+    } else {
+      needByCat[cid] = (needByCat[cid] || 0) + amt;
+    }
+  }
+
+  // Số tiền đã trích vào Hũ tiết kiệm trong kỳ hiện tại
+  const jarHistory = Array.isArray(savingsJar?.history) ? savingsJar.history : [];
+  const jarDepositedThisMonth = jarHistory
+    .filter((h) => h.type === "deposit" && String(h.created_at || "").slice(0, 7) === monthPrefix)
+    .reduce((s, h) => s + (Number(h.amount) || 0), 0);
+  const savingsCurrent = jarDepositedThisMonth > 0
+    ? jarDepositedThisMonth
+    : Math.max(0, Number(savingsJar?.balance) || 0);
+
+  return def.groups.map((g) => {
+    const pct = Number(normAlloc[g.key]) || 0;
+    const limit = Math.round((Math.max(0, Number(totalBudget) || 0) * pct) / 100);
+
+    if (g.key === "savings") {
+      return {
+        ...g,
+        pct,
+        limit,
+        spent: savingsCurrent,
+        isSavingsGroup: true,
+        children: [],
+      };
+    }
+
+    let children = [];
+    let groupSpent = 0;
+
+    if (method === "method1_priority") {
+      const catIds = g.key === "living" ? METHOD1_LIVING_CATS : METHOD1_SHARE_CATS;
+      children = catIds.map((cid) => ({
+        catId: cid,
+        spent: byCat[cid] || 0,
+        cap: Number(categoryCaps?.[cid]) || 0,
+      }));
+      groupSpent = children.reduce((s, c) => s + c.spent, 0);
+    } else if (method === "method2_60_10_5_5_20") {
+      if (g.key === "essential") {
+        children = METHOD2_ESSENTIAL_CATS.map((cid) => ({
+          catId: cid,
+          spent: byCat[cid] || 0,
+          cap: Number(categoryCaps?.[cid]) || 0,
+        }));
+        groupSpent = children.reduce((s, c) => s + c.spent, 0);
+      } else if (g.key === "hobby") {
+        children = METHOD2_HOBBY_CATS.map((cid) => ({
+          catId: cid,
+          spent: byCat[cid] || 0,
+          cap: Number(categoryCaps?.[cid]) || 0,
+        }));
+        groupSpent = children.reduce((s, c) => s + c.spent, 0);
+      } else if (g.key === "gift") {
+        children = [
+          {
+            catId: "other",
+            subLabel: "Quà tặng & giao tiếp",
+            spent: otherGiftSpent,
+            cap: Number(categoryCaps?.other) || 0,
+          },
+        ];
+        groupSpent = otherGiftSpent;
+      } else if (g.key === "charity") {
+        children = [
+          {
+            catId: "other",
+            subLabel: "Từ thiện / cộng đồng",
+            spent: otherCharitySpent,
+            cap: 0,
+            readOnlyCap: true,
+          },
+        ];
+        groupSpent = otherCharitySpent;
+      }
+    } else {
+      const sourceMap = g.key === "need" ? needByCat : wantByCat;
+      const priorityOrder = g.key === "need" ? METHOD3_NEED_PRIORITY : METHOD3_WANT_PRIORITY;
+      const activeCats = priorityOrder.filter((cid) => (sourceMap[cid] || 0) > 0 || ((Number(categoryCaps?.[cid]) || 0) > 0 && (
+        g.key === "need" ? METHOD1_LIVING_CATS.includes(cid) : METHOD1_SHARE_CATS.includes(cid)
+      )));
+      const listToShow = activeCats.length > 0
+        ? activeCats
+        : (g.key === "need" ? METHOD1_LIVING_CATS : METHOD1_SHARE_CATS);
+      children = listToShow.map((cid) => ({
+        catId: cid,
+        spent: sourceMap[cid] || 0,
+        cap: Number(categoryCaps?.[cid]) || 0,
+      }));
+      groupSpent = Object.values(sourceMap).reduce((s, v) => s + v, 0);
+    }
+
+    return {
+      ...g,
+      pct,
+      limit,
+      spent: groupSpent,
+      isSavingsGroup: false,
+      children,
+    };
+  });
+}
