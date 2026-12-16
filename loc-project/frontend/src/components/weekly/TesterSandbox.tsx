@@ -9,8 +9,10 @@ import {
   Award,
   BellRing,
   RotateCcw,
+  GraduationCap,
 } from "lucide-react";
 import { addDaysYMD, getTodayVN } from "../../utils/weeklyReport";
+import { OECD_TOPICS } from "../../data/oecdCurriculum";
 
 const T = {
   paper: "#F1EEE3",
@@ -37,6 +39,25 @@ interface MilestoneSummary {
   weeklyWinStreak: number;
 }
 
+interface JiteTopicStat {
+  topic_id: number;
+  title: string;
+  completed: boolean;
+  completed_via: "learn_tab" | "jite_assistant" | null;
+  triggered_count: number;
+  opened_count: number;
+  completed_count: number;
+}
+
+interface JiteAnalytics {
+  total_topics: number;
+  completed_count: number;
+  completion_percent: number;
+  completed_via_learn_tab_count: number;
+  completed_via_jite_count: number;
+  topics: Record<string, JiteTopicStat>;
+}
+
 interface TesterSandboxProps {
   isOpen: boolean;
   onClose: () => void;
@@ -51,6 +72,9 @@ interface TesterSandboxProps {
   onTestSevenDayToast?: () => void;
   onResetMilestones?: () => Promise<void> | void;
   milestoneSummary?: MilestoneSummary;
+  jiteAnalytics?: JiteAnalytics;
+  onTriggerJiteTopic?: (topicId: number) => void;
+  onResetJiteAnalytics?: () => void;
 }
 
 export default function TesterSandbox({
@@ -67,6 +91,9 @@ export default function TesterSandbox({
   onTestSevenDayToast,
   onResetMilestones,
   milestoneSummary,
+  jiteAnalytics,
+  onTriggerJiteTopic,
+  onResetJiteAnalytics,
 }: TesterSandboxProps) {
   const [busy, setBusy] = useState(false);
   const [resultMsg, setResultMsg] = useState("");
@@ -488,6 +515,112 @@ export default function TesterSandbox({
             </div>
           )}
 
+          {/* Bộ 7 nút Test nhanh JITE Trợ lý Tuấn (bỏ qua giới hạn 48h) */}
+          {onTriggerJiteTopic && (
+            <div
+              style={{
+                background: T.card,
+                border: `1.5px solid ${T.teal}`,
+                borderRadius: 12,
+                padding: "10px 12px",
+                display: "flex",
+                flexDirection: "column",
+                gap: 7,
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 6,
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    color: T.tealDark,
+                  }}
+                >
+                  <GraduationCap size={14} color={T.teal} />
+                  <span>Test JITE Trợ lý Tuấn (7 Chủ đề OECD/INFE)</span>
+                </div>
+                <span style={{ fontSize: 10.5, fontWeight: 700, color: T.goldDark }}>
+                  {jiteAnalytics?.completed_count ?? 0}/7 ({jiteAnalytics?.completion_percent ?? 0}%)
+                </span>
+              </div>
+
+              <div style={{ fontSize: 10.5, color: T.inkSoft, lineHeight: 1.4 }}>
+                Bỏ qua giới hạn 48 giờ để bật ngay bong bóng thoại 6 giây cạnh avatar Tuấn & kiểm tra đồng bộ sang trang Học tập.
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                {OECD_TOPICS.map((topic) => {
+                  const st = jiteAnalytics?.topics?.[String(topic.id)];
+                  const done = Boolean(st?.completed);
+                  return (
+                    <button
+                      key={topic.id}
+                      type="button"
+                      onClick={() => onTriggerJiteTopic(topic.id)}
+                      style={{
+                        padding: "8px 8px",
+                        borderRadius: 9,
+                        border: `1px solid ${done ? T.teal : T.border}`,
+                        background: done ? "rgba(31, 111, 99, 0.1)" : T.paper,
+                        color: T.ink,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: "pointer",
+                        textAlign: "left",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 2,
+                      }}
+                    >
+                      <span style={{ color: T.tealDark }}>
+                        {topic.iconSymbol} Test Chủ đề {topic.id} {done ? "✓" : ""}
+                      </span>
+                      <span style={{ fontSize: 10, fontWeight: 500, color: T.inkSoft }}>
+                        {topic.title}
+                      </span>
+                    </button>
+                  );
+                })}
+                {onResetJiteAnalytics && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onResetJiteAnalytics();
+                      setResultMsg("Đã reset tiến độ học tập 7 chủ đề & bộ đếm JITE về 0.");
+                    }}
+                    style={{
+                      padding: "8px 8px",
+                      borderRadius: 9,
+                      border: "1px solid rgba(174, 76, 59, 0.35)",
+                      background: "rgba(174, 76, 59, 0.08)",
+                      color: "#9A3412",
+                      fontSize: 11,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 5,
+                    }}
+                  >
+                    <RotateCcw size={12} />
+                    <span>Reset JITE & Học tập</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {resultMsg && (
             <div
               style={{
@@ -535,6 +668,43 @@ export default function TesterSandbox({
               </strong>
             </div>
           </div>
+
+          {/* Mini Diagnostics: learning_and_jite_analytics */}
+          {jiteAnalytics && (
+            <div
+              style={{
+                background: "#1B2925",
+                color: "#E2E8F0",
+                borderRadius: 10,
+                padding: "9px 11px",
+                fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                fontSize: 10.5,
+                lineHeight: 1.5,
+              }}
+            >
+              <div style={{ color: T.gold, fontWeight: 700, marginBottom: 3 }}>
+                Mini Diagnostics · learning_and_jite_analytics
+              </div>
+              <div>
+                completion:{" "}
+                <strong>
+                  {jiteAnalytics.completed_count}/7 ({jiteAnalytics.completion_percent}%)
+                </strong>{" "}
+                | learn_tab: <strong>{jiteAnalytics.completed_via_learn_tab_count}</strong> | jite_assistant:{" "}
+                <strong>{jiteAnalytics.completed_via_jite_count}</strong>
+              </div>
+              <div style={{ marginTop: 4, display: "grid", gridTemplateColumns: "1fr 1fr", gap: "2px 8px" }}>
+                {OECD_TOPICS.map((t) => {
+                  const st = jiteAnalytics.topics?.[String(t.id)];
+                  return (
+                    <div key={t.id}>
+                      CĐ{t.id}: T={st?.triggered_count ?? 0}/O={st?.opened_count ?? 0}/C={st?.completed_count ?? 0}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

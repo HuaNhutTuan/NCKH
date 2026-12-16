@@ -118,6 +118,9 @@ export function normalizeAiUserProfile(raw) {
       asked_topic_keys: Array.isArray(mp.asked_topic_keys) ? mp.asked_topic_keys : [],
       skipped_topic_keys: Array.isArray(mp.skipped_topic_keys) ? mp.skipped_topic_keys : [],
     },
+    ...(raw.learning_and_jite_analytics && typeof raw.learning_and_jite_analytics === "object"
+      ? { learning_and_jite_analytics: raw.learning_and_jite_analytics }
+      : {}),
     last_synced_at: raw.last_synced_at ? Number(raw.last_synced_at) : null,
   };
 }

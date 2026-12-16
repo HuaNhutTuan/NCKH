@@ -22,6 +22,7 @@ export default function SavingsPromptModal({
   savingsPercent = 20,
   priorityGoal = null,
   onConfirm,
+  onSkip,
   onClose,
 }) {
   const [customAmt, setCustomAmt] = useState("");
@@ -279,7 +280,7 @@ export default function SavingsPromptModal({
         {/* 3. Nút bỏ qua */}
         <button
           type="button"
-          onClick={onClose}
+          onClick={() => (onSkip ? onSkip() : onClose())}
           style={{
             width: "100%",
             background: "none",

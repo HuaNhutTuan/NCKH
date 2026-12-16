@@ -93,6 +93,15 @@ import {
   computeBorrowingAnalytics,
   saveBorrowingAnalytics,
 } from "./utils/borrowingAnalytics";
+import {
+  createDefaultJiteAnalytics,
+  loadJiteAnalytics,
+  saveJiteAnalytics,
+  recomputeJiteAnalyticsSummary,
+  markTopicCompletedInAnalytics,
+  evaluateJiteTriggers,
+  JITE_GUARDRAIL_MS,
+} from "./utils/jiteEducationEngine";
 import tuanAvatar from "./assets/tuan_avatar.jpg";
 
 // ---------- Design tokens (ledger / student notebook theme) ----------
@@ -293,6 +302,16 @@ export default function LocApp() {
   const [milestoneToastQueue, setMilestoneToastQueue] = useState([]);
   const [showSandbox, setShowSandbox] = useState(false);
   const homeTapRef = useRef({ count: 0, timer: null });
+  const [jiteAnalytics, setJiteAnalytics] = useState(() => loadJiteAnalytics(user?.id));
+  const jiteAnalyticsRef = useRef(jiteAnalytics);
+  useEffect(() => {
+    jiteAnalyticsRef.current = jiteAnalytics;
+  }, [jiteAnalytics]);
+  const [jiteBubble, setJiteBubble] = useState(null);
+  const [pendingJiteDot, setPendingJiteDot] = useState(false);
+  const jiteTimerRef = useRef(null);
+  const pendingJiteTopicRef = useRef(null);
+  const jiteBgCheckedRef = useRef(false);
   const [toast, setToast] = useState(null);
   const [confirmModal, setConfirmModal] = useState({ isOpen: false, title: "", message: "", confirmText: "Đồng ý", onConfirm: null, isDanger: false });
 
@@ -399,6 +418,42 @@ export default function LocApp() {
         if (aiProfileData?.ai_user_profile) {
           const savedLocal = saveAiUserProfile(user?.id, aiProfileData.ai_user_profile);
           setAiUserProfile(savedLocal);
+          const dbJite = aiProfileData.ai_user_profile.learning_and_jite_analytics;
+          if (dbJite && typeof dbJite === "object") {
+            const localJite = loadJiteAnalytics(user?.id);
+            const mergedTopics = { ...(localJite.topics || {}) };
+            Object.entries(dbJite.topics || {}).forEach(([k, dbT]) => {
+              const locT = mergedTopics[k] || {};
+              const completed = Boolean(locT.completed || dbT?.completed);
+              const completedVia = locT.completed
+                ? locT.completed_via
+                : dbT?.completed
+                ? dbT.completed_via || "learn_tab"
+                : null;
+              mergedTopics[k] = {
+                ...locT,
+                ...dbT,
+                completed,
+                completed_via: completedVia,
+                completed_at: locT.completed_at || dbT?.completed_at || null,
+                jite_summary: locT.jite_summary || dbT?.jite_summary || null,
+                triggered_count: Math.max(Number(locT.triggered_count) || 0, Number(dbT?.triggered_count) || 0),
+                opened_count: Math.max(Number(locT.opened_count) || 0, Number(dbT?.opened_count) || 0),
+                completed_count: Math.max(Number(locT.completed_count) || 0, Number(dbT?.completed_count) || 0),
+                last_triggered_at: Math.max(Number(locT.last_triggered_at) || 0, Number(dbT?.last_triggered_at) || 0) || null,
+              };
+            });
+            const mergedAnalytics = saveJiteAnalytics(user?.id, {
+              ...localJite,
+              topics: mergedTopics,
+              fatigue_guardrails: {
+                ...(dbJite.fatigue_guardrails || {}),
+                ...(localJite.fatigue_guardrails || {}),
+              },
+            });
+            jiteAnalyticsRef.current = mergedAnalytics;
+            setJiteAnalytics(mergedAnalytics);
+          }
         }
 
         // Kiểm tra cờ has_completed_initial_setup từ DB và localStorage
@@ -766,7 +821,10 @@ export default function LocApp() {
   }
 
   function persistAiUserProfile(nextProfile) {
-    const saved = saveAiUserProfile(user?.id, nextProfile);
+    const saved = saveAiUserProfile(user?.id, {
+      ...nextProfile,
+      learning_and_jite_analytics: nextProfile?.learning_and_jite_analytics || jiteAnalyticsRef.current,
+    });
     setAiUserProfile(saved);
     aiUserProfileRef.current = saved;
     if (token) {
@@ -774,6 +832,276 @@ export default function LocApp() {
     }
     return saved;
   }
+
+  function persistJiteAnalytics(nextAnalytics) {
+    const saved = saveJiteAnalytics(user?.id, nextAnalytics);
+    jiteAnalyticsRef.current = saved;
+    setJiteAnalytics(saved);
+    const curProfile = aiUserProfileRef.current;
+    if (curProfile) {
+      const nextProfile = saveAiUserProfile(user?.id, {
+        ...curProfile,
+        learning_and_jite_analytics: saved,
+      });
+      aiUserProfileRef.current = nextProfile;
+      setAiUserProfile(nextProfile);
+      if (token) {
+        personalizationApi.saveAiProfile(token, nextProfile).catch(() => {});
+      }
+    }
+    return saved;
+  }
+
+  function appendJiteOpeningToChat(payload) {
+    if (!payload) return;
+    setMessages((prev) => {
+      const alreadyExists = prev.some(
+        (m) => m.isJiteScenario && m.jiteTriggerId && m.jiteTriggerId === payload.triggeredAt
+      );
+      if (alreadyExists) return prev;
+      return [
+        ...prev,
+        {
+          role: "assistant",
+          text: payload.openingText,
+          quick_replies: payload.quickReplies,
+          isJiteScenario: true,
+          jiteTopicId: payload.topicId,
+          jiteContextSnapshot: payload.contextSnapshot,
+          jiteTriggerId: payload.triggeredAt,
+        },
+      ];
+    });
+  }
+
+  function runJiteTriggerEvaluation(eventContext = {}, stateOverrides = {}) {
+    const now = Date.now();
+    const curAnalytics = recomputeJiteAnalyticsSummary(jiteAnalyticsRef.current);
+    const result = evaluateJiteTriggers(
+      { ...eventContext, now },
+      {
+        transactions: stateOverrides.transactions ?? transactions,
+        savingsJar: stateOverrides.savingsJar ?? savingsJar,
+        savingsGoals: stateOverrides.savingsGoals ?? savingsGoals,
+        virtualDeductions: stateOverrides.virtualDeductions ?? virtualDeductions,
+        budgetPlan: stateOverrides.budgetPlan ?? budgetPlan,
+        aiUserProfile: stateOverrides.aiUserProfile ?? aiUserProfileRef.current,
+        analytics: curAnalytics,
+        learningProgress: curAnalytics.topics,
+      }
+    );
+
+    const nextFg = { ...curAnalytics.fatigue_guardrails };
+    if (eventContext.eventType === "transaction_saved") {
+      nextFg.last_tx_saved_at = now;
+    }
+    if (result.matchedBranch === "4B_jar_over_1m_first_time") {
+      nextFg.jar_1m_milestone_triggered = true;
+    }
+
+    if (!result.triggered) {
+      if (eventContext.eventType === "transaction_saved" || result.matchedBranch === "4B_jar_over_1m_first_time") {
+        persistJiteAnalytics({ ...curAnalytics, fatigue_guardrails: nextFg });
+      }
+      return result;
+    }
+
+    const topicKey = String(result.topicId);
+    const prevTopicStats = curAnalytics.topics[topicKey] || {};
+    const nextTopics = {
+      ...curAnalytics.topics,
+      [topicKey]: {
+        ...prevTopicStats,
+        triggered_count: (prevTopicStats.triggered_count || 0) + 1,
+        last_triggered_at: eventContext.bypassGuardrails ? prevTopicStats.last_triggered_at : now,
+      },
+    };
+
+    if (!eventContext.bypassGuardrails && result.mode === "bubble") {
+      nextFg.last_bubble_shown_at = now;
+    }
+
+    const updatedAnalytics = persistJiteAnalytics({
+      ...curAnalytics,
+      topics: nextTopics,
+      fatigue_guardrails: nextFg,
+    });
+
+    const triggeredAt = now;
+    const payload = { ...result, triggeredAt };
+
+    if (result.mode === "silent_dot") {
+      // Chế độ im lặng 7 ngày: chỉ hiện chấm nhỏ màu vàng hổ phách trên avatar & lưu sẵn câu mở đầu vào khung chat
+      setPendingJiteDot(true);
+      pendingJiteTopicRef.current = { topicId: result.topicId, triggeredAt };
+      appendJiteOpeningToChat(payload);
+      return payload;
+    }
+
+    // Không tự động bung khung chat; chỉ hiển thị bong bóng thoại 6 giây cạnh avatar
+    if (jiteTimerRef.current) clearTimeout(jiteTimerRef.current);
+    setShowTuấnPill(false);
+    setJiteBubble(payload);
+
+    jiteTimerRef.current = setTimeout(() => {
+      setJiteBubble(null);
+      jiteTimerRef.current = null;
+
+      // Trạng thái chờ thụ động: gắn chấm vàng hổ phách + lưu sẵn câu mở đầu vào chat
+      setPendingJiteDot(true);
+      pendingJiteTopicRef.current = { topicId: result.topicId, triggeredAt };
+      appendJiteOpeningToChat(payload);
+
+      if (!eventContext.bypassGuardrails) {
+        const latest = recomputeJiteAnalyticsSummary(jiteAnalyticsRef.current);
+        const nextIgnored = (latest.fatigue_guardrails.consecutive_ignored_count || 0) + 1;
+        const silentUntil =
+          nextIgnored >= 2
+            ? Date.now() + JITE_GUARDRAIL_MS.SILENT_MODE
+            : latest.fatigue_guardrails.silent_until;
+        persistJiteAnalytics({
+          ...latest,
+          fatigue_guardrails: {
+            ...latest.fatigue_guardrails,
+            consecutive_ignored_count: nextIgnored,
+            silent_until: silentUntil,
+          },
+        });
+      }
+    }, 6000);
+
+    return { ...payload, analytics: updatedAnalytics };
+  }
+
+  function handleTapJiteBubble() {
+    if (!jiteBubble) return;
+    const payload = jiteBubble;
+    if (jiteTimerRef.current) {
+      clearTimeout(jiteTimerRef.current);
+      jiteTimerRef.current = null;
+    }
+    setJiteBubble(null);
+    setPendingJiteDot(false);
+    pendingJiteTopicRef.current = null;
+
+    const cur = recomputeJiteAnalyticsSummary(jiteAnalyticsRef.current);
+    const k = String(payload.topicId);
+    persistJiteAnalytics({
+      ...cur,
+      topics: {
+        ...cur.topics,
+        [k]: {
+          ...cur.topics[k],
+          opened_count: (cur.topics[k]?.opened_count || 0) + 1,
+        },
+      },
+      fatigue_guardrails: {
+        ...cur.fatigue_guardrails,
+        consecutive_ignored_count: 0,
+        silent_until: null,
+      },
+    });
+
+    appendJiteOpeningToChat(payload);
+    setPreviousTab(tab);
+    setTab("chat");
+  }
+
+  function handleDismissJiteBubble(e) {
+    e?.stopPropagation?.();
+    if (!jiteBubble) return;
+    const payload = jiteBubble;
+    if (jiteTimerRef.current) {
+      clearTimeout(jiteTimerRef.current);
+      jiteTimerRef.current = null;
+    }
+    setJiteBubble(null);
+
+    // Lưu sẵn câu mở đầu vào chat & gắn chấm vàng hổ phách thụ động, đồng thời ghi nhận 1 lần bấm ×
+    setPendingJiteDot(true);
+    pendingJiteTopicRef.current = { topicId: payload.topicId, triggeredAt: payload.triggeredAt };
+    appendJiteOpeningToChat(payload);
+
+    const cur = recomputeJiteAnalyticsSummary(jiteAnalyticsRef.current);
+    const nextIgnored = (cur.fatigue_guardrails.consecutive_ignored_count || 0) + 1;
+    const silentUntil =
+      nextIgnored >= 2
+        ? Date.now() + JITE_GUARDRAIL_MS.SILENT_MODE
+        : cur.fatigue_guardrails.silent_until;
+    persistJiteAnalytics({
+      ...cur,
+      fatigue_guardrails: {
+        ...cur.fatigue_guardrails,
+        consecutive_ignored_count: nextIgnored,
+        silent_until: silentUntil,
+      },
+    });
+  }
+
+  function handleOpenChatFromAvatar() {
+    if (jiteBubble) {
+      handleTapJiteBubble();
+      return;
+    }
+    if (pendingJiteDot && pendingJiteTopicRef.current) {
+      const { topicId } = pendingJiteTopicRef.current;
+      setPendingJiteDot(false);
+      pendingJiteTopicRef.current = null;
+      const cur = recomputeJiteAnalyticsSummary(jiteAnalyticsRef.current);
+      const k = String(topicId);
+      persistJiteAnalytics({
+        ...cur,
+        topics: {
+          ...cur.topics,
+          [k]: {
+            ...cur.topics[k],
+            opened_count: (cur.topics[k]?.opened_count || 0) + 1,
+          },
+        },
+        fatigue_guardrails: {
+          ...cur.fatigue_guardrails,
+          consecutive_ignored_count: 0,
+          silent_until: null,
+        },
+      });
+    }
+    setPreviousTab(tab);
+    setTab("chat");
+  }
+
+  function handleCompleteLearningTopic(topicId) {
+    const nextAnalytics = markTopicCompletedInAnalytics(jiteAnalyticsRef.current, topicId, {
+      via: "learn_tab",
+    });
+    const saved = persistJiteAnalytics(nextAnalytics);
+    setToast({
+      message: `Đã hoàn thành Chủ đề ${topicId} (${saved.completed_count}/7 chủ đề - ${saved.completion_percent}%).`,
+      type: "success",
+    });
+  }
+
+  function handleResetJiteAnalytics() {
+    if (jiteTimerRef.current) {
+      clearTimeout(jiteTimerRef.current);
+      jiteTimerRef.current = null;
+    }
+    setJiteBubble(null);
+    setPendingJiteDot(false);
+    pendingJiteTopicRef.current = null;
+    persistJiteAnalytics(createDefaultJiteAnalytics());
+  }
+
+  useEffect(() => {
+    return () => {
+      if (jiteTimerRef.current) clearTimeout(jiteTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (dataLoading || showOnboarding || tab === "chat" || jiteBgCheckedRef.current) return;
+    jiteBgCheckedRef.current = true;
+    runJiteTriggerEvaluation({ eventType: "background_check" });
+  }, [dataLoading, showOnboarding, tab]);
 
   function triggerProfileSync(overrides = {}) {
     const baseProfile = overrides.baseProfile || aiUserProfileRef.current;
@@ -1025,7 +1353,7 @@ export default function LocApp() {
     try {
       const { transaction } = await transactionsApi.create(token, payload);
       const todayLog = getTodayVN();
-      setTransactions((prev) => [{
+      const newTx = {
         ...transaction,
         cat: transaction.category,
         nature: transaction.nature || txNature,
@@ -1035,7 +1363,9 @@ export default function LocApp() {
         amount: Number(transaction.amount),
         transaction_date: transaction.transaction_date || transaction.date,
         logged_date: transaction.logged_date || todayLog,
-      }, ...prev]);
+      };
+      const nextTransactions = [newTx, ...transactions];
+      setTransactions(nextTransactions);
       setForm({ type: "expense", cat: "", nature: "need", is_borrowing: false, borrowing_purpose: "", amount: "", note: "", date: todayStr() });
       setShowAdd(false);
       // Auto-Stop: Lập tức hủy toàn bộ mốc nhắc nhở còn lại trong ngày khi đã ghi giao dịch
@@ -1052,6 +1382,10 @@ export default function LocApp() {
           category: payload.category,
         });
         setToast({ message: `Đã lưu khoản thu: ${fmtVND(amt)}!`, type: "success" });
+        runJiteTriggerEvaluation(
+          { eventType: "transaction_saved", transaction: newTx },
+          { transactions: nextTransactions }
+        );
       } else {
         // Ghi nhận friction_override_count nếu người dùng vẫn lưu khoản Mong muốn dù đang gặp cảnh báo 90%
         if (txNature === "want") {
@@ -1072,6 +1406,10 @@ export default function LocApp() {
           }
         }
         setToast({ message: `Đã lưu giao dịch: ${fmtVND(amt)}!`, type: "success" });
+        runJiteTriggerEvaluation(
+          { eventType: "transaction_saved", transaction: newTx },
+          { transactions: nextTransactions }
+        );
       }
     } catch (err) {
       setToast({ message: err.message, type: "error" });
@@ -1093,6 +1431,7 @@ export default function LocApp() {
 
   async function handleDepositSavings(amount, source, options = {}) {
     try {
+      const prevBal = Number(savingsJar?.balance) || 0;
       const res = await budgetPlanApi.depositSavings(token, {
         amount,
         source,
@@ -1111,6 +1450,17 @@ export default function LocApp() {
         ? ` (đã chia ${fmtVND(res.allocated_goal.amount)} vào Quỹ "${res.allocated_goal.name}")`
         : "";
       setToast({ message: `Đã trích ${fmtVND(amount)} vào Hũ tiết kiệm${allocMsg}!`, type: "success" });
+      const nextJar = res?.savings_jar || savingsJar;
+      const nextGoals = Array.isArray(res?.savings_goals) ? res.savings_goals : savingsGoals;
+      runJiteTriggerEvaluation(
+        {
+          eventType: "savings_deposit",
+          depositAmount: amount,
+          previousJarBalance: prevBal,
+          newJarBalance: Number(nextJar?.balance) || 0,
+        },
+        { savingsJar: nextJar, savingsGoals: nextGoals }
+      );
     } catch (err) {
       setToast({ message: err.message, type: "error" });
       throw err;
@@ -1140,6 +1490,12 @@ export default function LocApp() {
       if (res?.savings_jar) setSavingsJar(res.savings_jar);
       if (Array.isArray(res?.savings_goals)) setSavingsGoals(res.savings_goals);
       setToast({ message: `Đã tạo quỹ "${payload.name}"!`, type: "success" });
+      const nextGoals = Array.isArray(res?.savings_goals) ? res.savings_goals : savingsGoals;
+      const createdGoal = res?.goal || nextGoals[nextGoals.length - 1] || payload;
+      runJiteTriggerEvaluation(
+        { eventType: "goal_created", goal: createdGoal },
+        { savingsJar: res?.savings_jar || savingsJar, savingsGoals: nextGoals }
+      );
     } catch (err) {
       setToast({ message: err.message, type: "error" });
       throw err;
@@ -1153,6 +1509,13 @@ export default function LocApp() {
       if (Array.isArray(res?.savings_goals)) setSavingsGoals(res.savings_goals);
       recordSavingActionForMilestones();
       setToast({ message: `Đã nạp ${fmtVND(amount)} vào Quỹ mục tiêu!`, type: "success" });
+      const nextJar = res?.savings_jar || savingsJar;
+      const nextGoals = Array.isArray(res?.savings_goals) ? res.savings_goals : savingsGoals;
+      const targetGoal = nextGoals.find((g) => g.id === goalId) || null;
+      runJiteTriggerEvaluation(
+        { eventType: "goal_allocated", goal: targetGoal, allocatedAmount: amount },
+        { savingsJar: nextJar, savingsGoals: nextGoals }
+      );
     } catch (err) {
       setToast({ message: err.message, type: "error" });
       throw err;
@@ -1286,13 +1649,18 @@ export default function LocApp() {
       }
     }
     if (results.length > 0) {
-      setTransactions((prev) => [...results.reverse(), ...prev]);
+      const nextTxs = [...results.slice().reverse(), ...transactions];
+      setTransactions(nextTxs);
       setShowAdd(false);
       cancelAllReminders();
       setReminderState((prev) => prev ? {
         ...prev,
         settings: { ...prev.settings, consecutive_ignored_days: 0 },
       } : prev);
+      runJiteTriggerEvaluation(
+        { eventType: "transaction_saved", transaction: results[results.length - 1] },
+        { transactions: nextTxs }
+      );
       setToast({
         message: `Đã ghi nhận ${results.length} giao dịch!`,
         type: "success",
@@ -1577,6 +1945,34 @@ export default function LocApp() {
 
   function handleSelectQuickReply(msgIndex, replyOption) {
     if (!replyOption) return;
+
+    // ── Chiều 1: Đồng bộ hoàn thành từ Quick-Reply Chip tình huống JITE -> Trang Học tập
+    if (replyOption.isJiteReply) {
+      const targetMsg = messages[msgIndex];
+      setMessages((prev) => {
+        const next = prev.map((m, idx) =>
+          idx === msgIndex ? { ...m, quick_replies: undefined } : m
+        );
+        return [
+          ...next,
+          { role: "user", text: replyOption.label },
+          { role: "assistant", text: replyOption.followUpText },
+        ];
+      });
+
+      const nextAnalytics = markTopicCompletedInAnalytics(
+        jiteAnalyticsRef.current,
+        replyOption.topicId,
+        {
+          via: "jite_assistant",
+          jiteSummary: replyOption.lessonSummary,
+          contextLabel: replyOption.contextLabel || targetMsg?.jiteContextSnapshot,
+        }
+      );
+      persistJiteAnalytics(nextAnalytics);
+      return;
+    }
+
     const { updatedProfile, confirmationText } = applyQuickReplySelection(
       aiUserProfileRef.current,
       replyOption
@@ -1782,6 +2178,14 @@ export default function LocApp() {
                       ...prev,
                     ]);
                   }}
+                  onVirtualDeductionPaid={({ deduction, actualAmount, expectedAmount }) => {
+                    runJiteTriggerEvaluation({
+                      eventType: "virtual_deduction_paid",
+                      deduction,
+                      actualAmount,
+                      expectedAmount,
+                    });
+                  }}
                   budgetPlan={budgetPlan}
                   savingsJar={savingsJar}
                   savingsGoals={savingsGoals}
@@ -1807,6 +2211,8 @@ export default function LocApp() {
                 onAsk={(q) => { setPreviousTab(tab); setTab("chat"); setChatInput(q); }}
                 stats={stats}
                 transactions={transactions}
+                learningAnalytics={jiteAnalytics}
+                onCompleteTopic={handleCompleteLearningTopic}
               />
             )}
           </div>
@@ -2021,6 +2427,16 @@ export default function LocApp() {
             const pct = getSavingsPercent(budgetPlan);
             const suggested = Math.round(((Number(savingsPromptTx?.amount) || 0) * pct) / 100);
             const habit = amount >= suggested ? "full" : "reduced";
+            const curJite = recomputeJiteAnalyticsSummary(jiteAnalyticsRef.current);
+            if ((curJite.fatigue_guardrails?.consecutive_savings_prompt_skips || 0) > 0) {
+              persistJiteAnalytics({
+                ...curJite,
+                fatigue_guardrails: {
+                  ...curJite.fatigue_guardrails,
+                  consecutive_savings_prompt_skips: 0,
+                },
+              });
+            }
             await handleDepositSavings(amount, source, options);
             const cur = aiUserProfileRef.current;
             triggerProfileSync({
@@ -2033,6 +2449,35 @@ export default function LocApp() {
               },
             });
             setSavingsPromptTx(null);
+          }}
+          onSkip={() => {
+            const skippedAmt = Number(savingsPromptTx?.amount) || 0;
+            const cur = aiUserProfileRef.current;
+            triggerProfileSync({
+              baseProfile: {
+                ...cur,
+                derived_signals: {
+                  ...cur.derived_signals,
+                  income_saving_habit: "skipped",
+                },
+              },
+            });
+            setSavingsPromptTx(null);
+            const curJite = recomputeJiteAnalyticsSummary(jiteAnalyticsRef.current);
+            const nextSkips = (curJite.fatigue_guardrails?.consecutive_savings_prompt_skips || 0) + 1;
+            const updatedJite = persistJiteAnalytics({
+              ...curJite,
+              fatigue_guardrails: {
+                ...curJite.fatigue_guardrails,
+                consecutive_savings_prompt_skips: nextSkips,
+              },
+            });
+            if (nextSkips >= 2) {
+              runJiteTriggerEvaluation(
+                { eventType: "savings_prompt_skipped", skippedIncomeAmount: skippedAmt },
+                { analytics: updatedJite, learningProgress: updatedJite.topics }
+              );
+            }
           }}
           onClose={() => {
             const cur = aiUserProfileRef.current;
@@ -2085,6 +2530,16 @@ export default function LocApp() {
           onTestSevenDayToast={handleTestSevenDayToast}
           onResetMilestones={handleResetMilestones}
           milestoneSummary={milestoneSummary}
+          jiteAnalytics={jiteAnalytics}
+          onTriggerJiteTopic={(topicId) => {
+            setShowSandbox(false);
+            runJiteTriggerEvaluation({
+              eventType: "sandbox_force",
+              forceTopicId: topicId,
+              bypassGuardrails: true,
+            });
+          }}
+          onResetJiteAnalytics={handleResetJiteAnalytics}
         />
 
         {/* ── Bong bóng chat Trợ lý Tuấn nổi ở góc dưới màn hình (ẩn khi đang ở tab Chat) ── */}
@@ -2097,87 +2552,192 @@ export default function LocApp() {
               bottom: "calc(66px + env(safe-area-inset-bottom, 0px))",
               zIndex: 35,
               display: "flex",
-              alignItems: "center",
-              gap: 7,
+              flexDirection: "column",
+              alignItems: "flex-end",
+              gap: 8,
             }}
           >
-            <div
-              className={`chat-bubble-pill ${!showTuấnPill ? "pill-hidden" : ""}`}
-              onClick={() => {
-                setPreviousTab(tab);
-                setTab("chat");
-              }}
-              title="Nhấn để trò chuyện cùng Trợ lý Tuấn"
-              style={{
-                background: T.card,
-                color: T.tealDark,
-                border: `1px solid ${T.teal}44`,
-                padding: "6px 11px",
-                borderRadius: 20,
-                fontSize: 11.5,
-                fontWeight: 700,
-                boxShadow: "0 3px 12px rgba(31,111,99,0.12)",
-                cursor: "pointer",
-                whiteSpace: "nowrap",
-                display: "flex",
-                alignItems: "center",
-                gap: 5,
-              }}
-            >
-              <Sparkles size={13} color={T.goldDark} />
-              <span>Trợ lý Tuấn</span>
+            {/* Bong bóng thoại JITE 6 giây (không bung khung chat che màn hình) */}
+            {jiteBubble && (
+              <div
+                role="status"
+                onClick={handleTapJiteBubble}
+                className="jite-speech-bubble"
+                style={{
+                  position: "relative",
+                  width: "min(276px, calc(100vw - 44px))",
+                  background: "#FBFAF4",
+                  border: `1.5px solid ${T.tealDark}`,
+                  borderRadius: 16,
+                  padding: "10px 28px 10px 12px",
+                  boxShadow: "0 10px 26px rgba(18, 63, 56, 0.22)",
+                  cursor: "pointer",
+                  color: T.ink,
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={handleDismissJiteBubble}
+                  aria-label="Đóng gợi ý Trợ lý Tuấn"
+                  style={{
+                    position: "absolute",
+                    top: 6,
+                    right: 6,
+                    width: 20,
+                    height: 20,
+                    borderRadius: "50%",
+                    border: "none",
+                    background: "rgba(32, 48, 44, 0.08)",
+                    color: T.inkSoft,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer",
+                    padding: 0,
+                  }}
+                >
+                  <X size={12} />
+                </button>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 5,
+                    fontSize: 10,
+                    fontWeight: 700,
+                    color: T.goldDark,
+                    marginBottom: 3,
+                    textTransform: "uppercase",
+                    letterSpacing: 0.3,
+                  }}
+                >
+                  <Sparkles size={11} color={T.goldDark} />
+                  <span>Gợi ý nhanh · Chủ đề {jiteBubble.topicId}</span>
+                </div>
+                <div style={{ fontSize: 12.5, fontWeight: 600, lineHeight: 1.4, color: T.tealDark }}>
+                  {jiteBubble.bubbleText}
+                </div>
+                {/* Mũi tên trỏ xuống avatar Trợ lý Tuấn */}
+                <div
+                  style={{
+                    position: "absolute",
+                    bottom: -8,
+                    right: 18,
+                    width: 0,
+                    height: 0,
+                    borderLeft: "7px solid transparent",
+                    borderRight: "7px solid transparent",
+                    borderTop: `8px solid ${T.tealDark}`,
+                  }}
+                />
+                <div
+                  style={{
+                    position: "absolute",
+                    bottom: -6,
+                    right: 19,
+                    width: 0,
+                    height: 0,
+                    borderLeft: "6px solid transparent",
+                    borderRight: "6px solid transparent",
+                    borderTop: "7px solid #FBFAF4",
+                  }}
+                />
+              </div>
+            )}
+
+            <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+              {!jiteBubble && (
+                <div
+                  className={`chat-bubble-pill ${!showTuấnPill ? "pill-hidden" : ""}`}
+                  onClick={handleOpenChatFromAvatar}
+                  title="Nhấn để trò chuyện cùng Trợ lý Tuấn"
+                  style={{
+                    background: T.card,
+                    color: T.tealDark,
+                    border: `1px solid ${T.teal}44`,
+                    padding: "6px 11px",
+                    borderRadius: 20,
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    boxShadow: "0 3px 12px rgba(31,111,99,0.12)",
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 5,
+                  }}
+                >
+                  <Sparkles size={13} color={T.goldDark} />
+                  <span>Trợ lý Tuấn</span>
+                </div>
+              )}
+              <button
+                className="loc-chat-bubble"
+                onClick={handleOpenChatFromAvatar}
+                title="Trò chuyện với Trợ lý Tuấn"
+                style={{
+                  width: 52,
+                  height: 52,
+                  borderRadius: "50%",
+                  background: "#FFFFFF",
+                  border: `2.5px solid ${pendingJiteDot ? T.gold : "#FFFFFF"}`,
+                  boxShadow: "0 4px 16px rgba(31, 111, 99, 0.35)",
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  position: "relative",
+                  flexShrink: 0,
+                  padding: 0,
+                }}
+              >
+                <img
+                  src={tuanAvatar}
+                  alt="Trợ lý Tuấn"
+                  style={{
+                    width: "100%",
+                    height: "100%",
+                    borderRadius: "50%",
+                    objectFit: "cover",
+                    objectPosition: "center 20%",
+                    display: "block",
+                  }}
+                />
+                {/* Chấm thông báo nhỏ màu vàng hổ phách khi ở trạng thái chờ thụ động / im lặng */}
+                {pendingJiteDot && (
+                  <span
+                    className="jite-amber-dot"
+                    title="Tuấn có tình huống gợi ý chờ bạn xem"
+                    style={{
+                      position: "absolute",
+                      top: -1,
+                      right: -1,
+                      width: 13,
+                      height: 13,
+                      borderRadius: "50%",
+                      background: T.gold,
+                      border: "2px solid #FFFFFF",
+                      zIndex: 3,
+                    }}
+                  />
+                )}
+                {/* Chấm xanh online */}
+                <span
+                  style={{
+                    position: "absolute",
+                    bottom: 1,
+                    right: 1,
+                    width: 12,
+                    height: 12,
+                    borderRadius: "50%",
+                    background: "#22C55E",
+                    border: "2px solid #FFFFFF",
+                    boxShadow: "0 0 5px rgba(34,197,94,0.7)",
+                    zIndex: 2,
+                  }}
+                />
+              </button>
             </div>
-            <button
-              className="loc-chat-bubble"
-              onClick={() => {
-                setPreviousTab(tab);
-                setTab("chat");
-              }}
-              title="Trò chuyện với Trợ lý Tuấn"
-              style={{
-                width: 52,
-                height: 52,
-                borderRadius: "50%",
-                background: "#FFFFFF",
-                border: "2.5px solid #FFFFFF",
-                boxShadow: "0 4px 16px rgba(31, 111, 99, 0.35)",
-                cursor: "pointer",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                position: "relative",
-                flexShrink: 0,
-                padding: 0,
-              }}
-            >
-              <img
-                src={tuanAvatar}
-                alt="Trợ lý Tuấn"
-                style={{
-                  width: "100%",
-                  height: "100%",
-                  borderRadius: "50%",
-                  objectFit: "cover",
-                  objectPosition: "center 20%",
-                  display: "block",
-                }}
-              />
-              {/* Chấm xanh online */}
-              <span
-                style={{
-                  position: "absolute",
-                  bottom: 1,
-                  right: 1,
-                  width: 12,
-                  height: 12,
-                  borderRadius: "50%",
-                  background: "#22C55E",
-                  border: "2px solid #FFFFFF",
-                  boxShadow: "0 0 5px rgba(34,197,94,0.7)",
-                  zIndex: 2,
-                }}
-              />
-            </button>
           </div>
         )}
 
@@ -3555,6 +4115,7 @@ function BudgetTab({
   setVirtualDeductions,
   recurringAiState,
   onVirtualTxCreated,
+  onVirtualDeductionPaid,
   budgetPlan,
   savingsJar,
   savingsGoals = [],
@@ -3655,6 +4216,7 @@ function BudgetTab({
         budgetOverview={budgetOverview}
         recurringAiState={recurringAiState}
         onVirtualTxCreated={onVirtualTxCreated}
+        onVirtualDeductionPaid={onVirtualDeductionPaid}
         priorityGoal={priorityGoal}
         onPushSurplusToGoal={onDepositSavings}
         onToast={onToast}

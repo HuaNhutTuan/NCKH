@@ -497,4 +497,35 @@ button {
   transform: translateX(12px) scale(0.85);
 }
 
+/* =========================================================
+   JITE 6-second Speech Bubble (Trợ lý Tuấn)
+   ========================================================= */
+@keyframes jiteBubbleIn {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.94);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.jite-speech-bubble {
+  animation: jiteBubbleIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes jiteAmberPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(217, 164, 65, 0.65);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(217, 164, 65, 0);
+  }
+}
+
+.jite-amber-dot {
+  animation: jiteAmberPulse 1.8s infinite;
+}
+
 

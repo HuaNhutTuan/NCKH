@@ -137,6 +137,7 @@ export default function VirtualDeductionsSection({
   budgetOverview = null,
   recurringAiState,
   onVirtualTxCreated,
+  onVirtualDeductionPaid,
   priorityGoal = null,
   onPushSurplusToGoal,
   onToast,
@@ -357,6 +358,11 @@ export default function VirtualDeductionsSection({
       if (res.transaction) {
         onVirtualTxCreated?.(res.transaction);
       }
+      onVirtualDeductionPaid?.({
+        deduction: res.deduction || payingItem,
+        actualAmount: actualAmt,
+        expectedAmount: Number(payingItem.expected_amount) || 0,
+      });
       setPayingItem(null);
 
       if (res.buffer_refund > 0) {

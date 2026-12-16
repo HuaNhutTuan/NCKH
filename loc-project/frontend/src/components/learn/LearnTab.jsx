@@ -1,7 +1,13 @@
 import React from "react";
 import LearningRoadmap from "./LearningRoadmap";
 
-export default function LearnTab({ onAsk, stats, transactions }) {
+export default function LearnTab({
+  onAsk,
+  stats,
+  transactions,
+  learningAnalytics,
+  onCompleteTopic,
+}) {
   const T = {
     teal: "#1F6F63",
     tealDark: "#123F38",
@@ -18,14 +24,13 @@ export default function LearnTab({ onAsk, stats, transactions }) {
 
   return (
     <div style={{ paddingBottom: 24, paddingTop: 4 }}>
-      {/* ── MỤC HỌC TẬP CHÍNH: LỘ TRÌNH GAMIFIED CHUẨN CANVA & DUOLINGO ── */}
-      {/* Bắt đầu trực tiếp từ thanh HUD chỉ số, dòng màu sắc chủ đạo và bản đồ học tập */}
       <LearningRoadmap
         onAsk={onAsk}
         stats={stats}
         transactions={transactions}
         T={T}
-        userName={stats?.userName || "Phát Nguyễn Tấn"}
+        learningAnalytics={learningAnalytics}
+        onCompleteTopic={onCompleteTopic}
       />
     </div>
   );
